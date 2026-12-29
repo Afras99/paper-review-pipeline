@@ -1,0 +1,7 @@
+{
+ "name": "Workshop short paper (4 pages plus references)",
+ "bar": "A clear, honest and interesting finding. Preliminary and negative results are welcome. Claims must match the evidence, but several seeds and full ablations are not required if the limits are stated.",
+ "page_limit": "4 pages plus references; check the workshop's call",
+ "norms": {},
+ "norms_source": "No measured norms. Do not compare length or table counts with main-track papers."
+}

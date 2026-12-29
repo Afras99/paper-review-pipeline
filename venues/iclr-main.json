@@ -1,0 +1,7 @@
+{
+ "name": "ICLR main track",
+ "bar": "A well-supported contribution that teaches the community something. Reviewers weigh soundness, novelty and significance.",
+ "page_limit": "check the current call for papers",
+ "norms": {},
+ "norms_source": "No measured norms yet. Build them with: python3 -m paperpipe norms <folder of accepted PDFs>"
+}
