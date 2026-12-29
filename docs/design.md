@@ -21,3 +21,17 @@ Checked 29 December 2026.
 Also read: [Google Deep Review](https://research.google/blog/analyzing-technical-documents-with-deep-review/) and its [paper](https://arxiv.org/pdf/2606.28277v1), [Google ScholarPeer](https://arxiv.org/html/2601.22638), the [AAAI-26 pilot](https://arxiv.org/pdf/2604.13940), the [Stanford reviewer](https://paperreview.ai/tech-overview), [Sakana's AI Scientist](https://arxiv.org/pdf/2606.15497), and a study where [wording alone raised AI scores](https://arxiv.org/pdf/2606.13044) by 1.21 points out of 10.
 
 Several of these were read as summaries of the full text, and some long papers only in part. Check a number at its source before quoting it.
+
+## Tests on 29 December 2026
+
+All on one paper, the AZR self-play draft, with Claude Opus. The planted mistakes were written by the same assistant that built the tool, so treat them as a smoke test, not proof.
+
+| Test | Result |
+|---|---|
+| 8 planted mistakes: conflicting numbers, a made-up reference, an unsupported claim | 8 of 8 found, twice |
+| 8 harder ones: a cited paper described backwards, wrong co-authors, a wrong formula result, a false significance claim, a missing seed statement | 8 of 8 found |
+| November draft against the mentor's 11 weaknesses | First try 7 of 11, so the eight-item design list was added. Then 9 of 11, score 4.0 (mentor 3.7) |
+| Current paper with the author's log notes | 4.7 both times |
+
+The two still missed: the base model could rarely produce the full format even before training, and the paper is short with few tables. The design list was added after seeing which points were missed on this same draft, so 9 of 11 is not a clean measurement.
+Not tested: other papers, whether scores predict acceptance, whether the arXiv screen matches arXiv's decisions.

@@ -110,7 +110,8 @@ def draft(idea, log_text, runner, venue, out, bib=None, rounds=1, workers=4, log
             break
         log(f"5. revision {n}")
         rev = runner.json(f"d5-revise-{n}", base, "\n\n".join([
-            ctx, block("draft_body", body_of(best)), block("review", {k: r[k] for k in ("weaknesses", "arxiv_screen", "program_checks")}),
+            ctx, block("draft_body", body_of(best)), block("review", {"weaknesses": r["weaknesses"], "arxiv_screen": r["arxiv_screen"],
+                                  "program_checks": [x for x in r["program_checks"] if x["check"] != "unfinished marks"]}),
             block("hard_problems", p), block("allowed_citation_keys", sorted(keys)), prompt("revise")]),
             {"latex": str, "numbers": [{"value": str, "log_line": str}], "worklog": []})
         cand = wrap(title, rev["latex"])
@@ -124,6 +125,8 @@ def draft(idea, log_text, runner, venue, out, bib=None, rounds=1, workers=4, log
         sources += rev["numbers"]
 
     (out / "paper.tex").write_text(best)
+    used = cite_keys(best)
+    (out / "references.bib").write_text((bib or "") + "\n" + to_bib([p_ for k, p_ in papers.items() if k in used and k not in own]))
     (out / "history.json").write_text(json.dumps(history, indent=1, ensure_ascii=False))
     todo = ["# Before you use this draft", "", "This is a starting point. Rewrite it in your own words and check every claim.", ""]
     facts = re.findall(r"\\todo\{((?:[^{}]|\{[^{}]*\})*)\}", body_of(best))

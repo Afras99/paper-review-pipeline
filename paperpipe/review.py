@@ -215,7 +215,7 @@ def to_markdown(r):
     for f in serious:
         L += [f"**{f['id']}, {f['severity']}: {f['title']}** ({f['where']})  ", f"{f['text']}  ",
               f"> {' '.join(f['quote'].split())}", "", f"Fix: {f['fix']}", ""]
-        if "expert" in f["sources"]:
+        if "expert" in f["sources"] and "http" in f["text"] + f["fix"] + f.get("check", ""):
             L += ["*Uses web search. Open the paper it names before you cite it or act on this.*", ""]
     if minor:
         L += [f"## Minor ({len(minor)})"] + [f"- {f['id']} {f['title']}. {f['fix']}" for f in minor] + [""]

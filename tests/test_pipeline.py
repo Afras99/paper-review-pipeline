@@ -188,6 +188,7 @@ class Tests(unittest.TestCase):
         self.assertEqual([h["kept"] for h in r["history"]], [True, False])
         self.assertEqual(r["history"][1]["hard_problems"],
                          {"numbers_not_in_log": ["0.777"], "numbers_without_a_source_line": [], "unknown_citations": ["ghost"], "too_long": []})
+        self.assertIn("a2020x", (self.d / "out" / "references.bib").read_text())
         self.assertNotIn("nolink", (self.d / "out" / "references.bib").read_text())
         self.assertIn("seeds", (self.d / "out" / "TODO.md").read_text())
 

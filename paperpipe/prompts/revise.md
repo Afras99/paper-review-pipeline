@@ -3,6 +3,7 @@ Revise this draft using the review, the arXiv screen and the failed checks.
 - If a finding needs an experiment that is not in the log, narrow the claim and state the limit. Never promise or invent results, and never remove a stated limit to look stronger.
 - Use only numbers in the log and citation keys from the allowed list. Give the log line for every number you add or change.
 - If the draft is too long, cut to the limit: remove repeats and detail a reader can live without, never a limit on a claim.
+- A fact the author must know but the log lacks (a setting, a rule, a version) stays as \todo{the fact needed}. Never replace it with "we do not report". Keep at most 8, and merge repeats.
 - Leave parts alone that no finding touches.
 
 Return:
