@@ -6,7 +6,7 @@ Judge each rule, using arXiv's published grounds:
 - significance: originality and interest are visible from the title and abstract alone
 - scholarly_form: neutral tone, proper sections, figures, tables and references
 - category: fits the category given
-- honest_ai_use: significant AI use is reported, and there are no signs of unchecked AI text
+- honest_ai_use: `ai_use_statement` was pulled from the full text by a program. Pass if it reports AI use and there are no signs of unchecked AI text
 
 Return:
 {"takeaway": "the one lesson you got from the abstract, in your own words, or 'unclear'",

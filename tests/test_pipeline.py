@@ -34,6 +34,8 @@ class Fake:
             d = {"takeaway": "t", "verdict": self.screen, "first_fix": "f", "rules": [{"rule": "finished", "verdict": "risk", "why": "w"}]}
         elif stage.startswith("2-"):
             d = {"strengths": [], "findings": [F]}
+            if stage == "2-experimentalist":
+                d["design_check"] = [{"item": "ablation", "status": "problem", "note": "three changes at once"}, {"item": "seeds", "status": "ok", "note": ""}]
             if stage == "2-expert":
                 d["references"] = [{"entry": "A 2020", "status": "ok", "note": "u"}, {"entry": "Ghost 2025", "status": "not_found", "note": "two searches"}]
         elif stage == "3-merge":
@@ -185,7 +187,7 @@ class Tests(unittest.TestCase):
         self.assertNotIn("0.777", tex)
         self.assertEqual([h["kept"] for h in r["history"]], [True, False])
         self.assertEqual(r["history"][1]["hard_problems"],
-                         {"numbers_not_in_log": ["0.777"], "numbers_without_a_source_line": [], "unknown_citations": ["ghost"]})
+                         {"numbers_not_in_log": ["0.777"], "numbers_without_a_source_line": [], "unknown_citations": ["ghost"], "too_long": []})
         self.assertNotIn("nolink", (self.d / "out" / "references.bib").read_text())
         self.assertIn("seeds", (self.d / "out" / "TODO.md").read_text())
 
@@ -241,6 +243,9 @@ class TestCheckFalseAlarms(unittest.TestCase):
         macro = "\\newcommand{\\todo}[1]{\\textcolor{red}{[TODO: #1]}}\n"
         self.assertNotIn("unfinished marks", self.found(macro + "Text."))
         self.assertIn("unfinished marks", self.found(macro + "\\todo{add seeds}"))
+
+    def test_ai_statement_is_quoted(self):
+        self.assertIn("AI tools", checks.ai_statement("We ran it.\nAI tools were used for editing this manuscript. The end."))
 
     def test_naming_a_model_is_not_an_ai_statement(self):
         self.assertIn("AI use statement", self.found("The language model we used has 0.5B parameters."))

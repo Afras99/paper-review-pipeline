@@ -97,7 +97,8 @@ def review(paper_path, runner, venue, pdf=None, evidence=None, previous=None, sc
 
     title = re.search(r"\\title\{((?:[^{}]|\{[^{}]*\})*)\}", paper)
     front = {"title": title.group(1) if title else paper.strip()[:300], "abstract": checks.abstract_of(paper) or paper[:2500],
-             "category": category, "section_headings": checks.headings(paper), "counts": counts, "program_checks": problems}
+             "category": category, "section_headings": checks.headings(paper), "counts": counts, "program_checks": problems,
+             "ai_use_statement": checks.ai_statement(paper) or "none found in the full text"}
     team = json.loads((HERE / "prompts" / "personas.json").read_text())
 
     def moderate():
@@ -116,6 +117,9 @@ def review(paper_path, runner, venue, pdf=None, evidence=None, previous=None, sc
             shape["references"] = [{"entry": str, "status": ("ok", "mismatch", "not_found", "not_checked"), "note": str}]
             ask += ('\nAlso return "references": [{"entry": "first author, year, short title", "status": "ok"|"mismatch"|"not_found"|'
                     '"not_checked", "note": "the URL you opened, and what differs if it does"}]')
+        if name == "experimentalist":
+            shape["design_check"] = [{"item": str, "status": ("ok", "problem", "not_applicable"), "note": str}]
+            ask += "\n" + prompt("design")
         return runner.json(f"2-{name}", base, ask, shape, web=p.get("web", False))
 
     log("1. moderator and four reviewers, each working alone")
@@ -124,6 +128,7 @@ def review(paper_path, runner, venue, pdf=None, evidence=None, previous=None, sc
         raw = dict(zip(team, ex.map(persona, team)))
         moderator = mod.result()
     references = raw["expert"].pop("references")
+    design = raw["experimentalist"].pop("design_check")
 
     log("2. merge, then try to refute each finding")
     merged = runner.json("3-merge", base, f"{block('reviewer_findings', raw)}\n\n{prompt('merge')}", {
@@ -179,7 +184,7 @@ def review(paper_path, runner, venue, pdf=None, evidence=None, previous=None, sc
         "strengths": [s["text"] for s in strengths],
         "weaknesses": kept,
         "missing_experiment": end["missing_experiment"],
-        "arxiv_screen": moderator, "program_checks": problems, "references": references,
+        "design_check": design, "arxiv_screen": moderator, "program_checks": problems, "references": references,
         "format_audit": {**end["format_audit"], "measured": counts},
         "venue_fit": end["venue_fit"],
         "scores": scores, "avg_score": avg, "score_spread": spread, "score_reasons": [s["why"] for s in samples],
@@ -210,8 +215,13 @@ def to_markdown(r):
     for f in serious:
         L += [f"**{f['id']}, {f['severity']}: {f['title']}** ({f['where']})  ", f"{f['text']}  ",
               f"> {' '.join(f['quote'].split())}", "", f"Fix: {f['fix']}", ""]
+        if "expert" in f["sources"]:
+            L += ["*Uses web search. Open the paper it names before you cite it or act on this.*", ""]
     if minor:
         L += [f"## Minor ({len(minor)})"] + [f"- {f['id']} {f['title']}. {f['fix']}" for f in minor] + [""]
+    gaps = [x for x in r["design_check"] if x["status"] == "problem"]
+    if gaps:
+        L += ["## Experiment design gaps"] + [f"- {x['item']}: {x['note']}" for x in gaps] + [""]
     L += ["## arXiv screen", f"What a moderator would take from the abstract: {a['takeaway']}", ""]
     L += [f"- {x['rule'].replace('_', ' ')}: **{x['verdict']}**. {x['why']}" for x in a["rules"] if x["verdict"] != "pass"]
     L += [f"- First fix: {a['first_fix']}"]

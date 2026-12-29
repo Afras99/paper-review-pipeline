@@ -28,7 +28,7 @@ Each earlier problem comes back as fixed, partly fixed or open. "Fixed" needs a 
 python3 -m paperpipe draft --idea idea.md --log experiment_log.md --venue workshop-short --out out/draft
 ```
 
-`idea.md` says what you did and why. `experiment_log.md` holds every result, one per line, with its run and step. You get `paper.tex`, `references.bib` and `TODO.md`. Read `TODO.md` first. The draft is a starting point to rewrite in your own words. arXiv and many venues ask you to report significant AI use.
+`idea.md` says what you did and why. `experiment_log.md` holds every result, one per line, with its run and step. You get `paper.tex`, `references.bib` and `TODO.md`. Read `TODO.md` first: it opens with the facts missing from your log. Adding those facts helps more than extra rounds. The draft is a starting point to rewrite in your own words. arXiv and many venues ask you to report significant AI use.
 
 ## Quick checks, no model
 
@@ -53,6 +53,8 @@ Outline, related work, sections, then review and revise in a loop. Every number 
 - **The arXiv screen is an imitation** built from arXiv's public pages. arXiv does not publish its full rules.
 - The AAAI norms come from the mentor's review, not from measurement. `python3 -m paperpipe norms folder/` measures a folder of accepted PDFs.
 - It cannot see figures, only captions and text.
+- The three scores come from one model reading the same findings, so they often agree. A narrow range does not mean the score is certain.
+- What it says about other papers comes from web search. Open the paper before you act on it.
 - AI reviewers are weak at judging novelty and importance. Ask a person for that.
 
 ## Without the claude command

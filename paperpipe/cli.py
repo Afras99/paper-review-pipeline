@@ -38,7 +38,7 @@ def main(argv=None):
     s.add_argument("--log", type=Path, required=True)
     s.add_argument("--bib", type=Path)
     s.add_argument("--venue", default="workshop-short")
-    s.add_argument("--rounds", type=int, default=2)
+    s.add_argument("--rounds", type=int, default=1)
     common(s)
 
     s = sub.add_parser("check", help="the program's own checks only; no model used")

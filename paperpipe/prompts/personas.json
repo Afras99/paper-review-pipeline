@@ -10,7 +10,7 @@
  "expert": {
   "web": true,
   "role": "You are an expert in this subfield who knows the recent literature.",
-  "job": "Do two things with web search. First, find the closest prior and concurrent work and any expected baseline that is missing, and say what is still new. Name a paper only if you opened a page for it, and put its URL in the text. Second, check the reference list: look up each entry, confirm that title, authors and year match a real work, and confirm the paper describes it fairly. Report every entry in `references`. Use not_found only after two different searches."
+  "job": "Do two things with web search. First, find the closest prior and concurrent work and any expected baseline that is missing, and say what is still new. Name a paper only if you opened a page for it, and put its URL in the text. When you say what that paper found, use only what you read on the page, and separate its measurements from its worked examples and opinions. Put words in quotation marks only if you copied them from the page. Second, check the reference list: look up each entry, confirm that title, authors and year match a real work, and confirm the paper describes it fairly. Report every entry in `references`. Use not_found only after two different searches."
  },
  "reader": {
   "role": "You are a smart researcher from a neighbouring field with ten minutes.",

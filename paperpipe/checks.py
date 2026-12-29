@@ -37,7 +37,14 @@ def bib_text(path, text):
     return "\n".join(f.read_text(errors="replace") for f in files if f.exists())
 
 
-def run(path, measured=None):
+def ai_statement(text):
+    """The sentence that reports AI use, or an empty string."""
+    m = re.search(r"[^.\n]*(?:\b(?:AI|LLM|language model|ChatGPT|Claude|Gemini)\b[^.]{0,80}\b(?:assist\w*|drafting|editing|writing)\b"
+                  r"|use of (?:generative )?AI|\bAI(?: use| tools?)\b)[^.\n]*", text, re.I)
+    return " ".join(m.group(0).split()) if m else ""
+
+
+def run(path):
     """Return [{check, level, detail}] for problems only. level: 'must fix' or 'look'."""
     path = Path(path)
     text, out = load(path), []
@@ -62,8 +69,7 @@ def run(path, measured=None):
         add("unfinished marks", "must fix", f"{len(marks)}, first: {marks[0][:80]}")
     for s in re.findall(UNFINISHED, text, re.I)[:4]:
         add("reads as unfinished", "look", " ".join(s.split())[:200])
-    if not re.search(r"\b(?:AI|LLM|language model|ChatGPT|Claude|Gemini)\b[^.]{0,80}\b(?:assist\w*|drafting|editing|writing)\b"
-                     r"|use of (?:generative )?AI|\bAI(?: use| tools?)\b", text, re.I):
+    if not ai_statement(text):
         add("AI use statement", "look", "none found; arXiv and many venues ask you to report significant AI use")
     if not re.search(r"github\.com|gitlab\.com|huggingface\.co|zenodo\.org|anonymous\.4open", text, re.I):
         add("code or data link", "look", "none found")
