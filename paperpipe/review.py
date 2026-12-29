@@ -162,9 +162,15 @@ def to_markdown(r):
     for i, c in enumerate(r["what_would_move_to_accept"], 1):
         L.append(f"{i}. {c['change']} *Effort: {c['effort']}. Fixes {', '.join(c['fixes']) or 'none listed'}.*")
     L += ["", "## What is wrong"]
+    minor = [f for f in r["weaknesses"] if f["severity"] == "minor"]
     for f in r["weaknesses"]:
+        if f["severity"] == "minor":
+            continue
         L += [f"### {f['id']} ({f['severity']}): {f['title']}", f["text"], "",
               f"> {' '.join(f['quote'].split())}", "", f"Where: {f['where']}. Fix: {f['fix']} Effort: {f['effort']}.", ""]
+    if minor:
+        L += [f"### Minor points ({len(minor)}; full text in review.json)"]
+        L += [f"- {f['id']} {f['title']}. Fix: {f['fix']}" for f in minor] + [""]
     L += ["## Missing experiment", r["missing_experiment"], "", "## Strengths"]
     L += [f"- {x}" for x in r["strengths"]]
     fa = r["format_audit"]
