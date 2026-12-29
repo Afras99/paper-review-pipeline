@@ -1,9 +1,9 @@
-"""The review stages. Output keeps the field names of the review this was modelled on."""
-import hashlib, json, statistics
+"""The review stages. Output keeps the field names of the mentor review this was modelled on."""
+import hashlib, json, re, statistics
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from . import calibrate
+from . import calibrate, checks
 from .ingest import load, measure, norm_text, quote_found
 
 HERE = Path(__file__).parent
@@ -69,117 +69,156 @@ def combine_scores(samples, findings):
     return out, round(statistics.mean(out[k] for k in keys[:3]), 1), [round(min(avgs), 1), round(max(avgs), 1)]
 
 
-def review(paper_path, runner, venue, pdf=None, evidence=None, passes=None, score_runs=3, workers=4, log=print):
+def readiness(findings, moderator, problems, references):
+    """What still blocks submission, in plain words. Empty means nothing the pipeline can see."""
+    out = [f"{f['id']} ({f['severity']}): {f['title']}" for f in findings if f["severity"] != "minor"]
+    out += [f"{p['check']}: {p['detail']}" for p in problems if p["level"] == "must fix"]
+    if moderator["verdict"] != "likely to post":
+        bad = ", ".join(r["rule"] for r in moderator["rules"] if r["verdict"] != "pass")
+        out.append(f"arXiv screen: {moderator['verdict']}" + (f" ({bad})" if bad else ""))
+    out += [f"reference {r['entry']}: {r['status'].replace('_', ' ')}" for r in references if r["status"] in ("not_found", "mismatch")]
+    return out
+
+
+def review(paper_path, runner, venue, pdf=None, evidence=None, previous=None, score_runs=3, workers=4,
+           category="cs.LG", log=print):
     paper = load(paper_path)
+    bib = checks.bib_text(paper_path, paper)
     paper_norm = norm_text(paper)
     counts = measure(paper_path, pdf)
+    problems = checks.run(paper_path)
     base = prompt("base")
     ctx = [block("paper", paper), block("venue_profile", venue), block("measured_format", counts)]
+    if bib:
+        ctx.insert(1, block("bibliography", bib))
     if evidence:
-        ctx.append(block("author_evidence_notes", evidence))
+        ctx.append(block("author_records", evidence))
     ctx = "\n\n".join(ctx)
 
-    log("1. claims ledger")
-    ledger = runner.json("1-claims", base, f"{ctx}\n\n{prompt('claims')}", {
-        "title": str, "paper_type": str, "summary": str, "central_claim": str,
-        "claims": [{"id": str, "claim": str, "quote": str, "support": ("strong", "partial", "none")}],
-        "experiments": [{"name": str}], "own_caveats": []})
+    title = re.search(r"\\title\{((?:[^{}]|\{[^{}]*\})*)\}", paper)
+    front = {"title": title.group(1) if title else paper.strip()[:300], "abstract": checks.abstract_of(paper) or paper[:2500],
+             "category": category, "section_headings": checks.headings(paper), "counts": counts, "program_checks": problems}
+    team = json.loads((HERE / "prompts" / "personas.json").read_text())
 
-    spec = json.loads((HERE / "prompts" / "passes.json").read_text())
-    names = passes or list(spec)
-    log(f"2. {len(names)} separate passes")
+    def moderate():
+        m = runner.json("1-moderator", base, f"{block('submission', front)}\n\n{prompt('moderator')}", {
+            "takeaway": str, "verdict": ("likely to post", "at risk", "likely declined"), "first_fix": str,
+            "rules": [{"rule": str, "verdict": ("pass", "risk", "fail"), "why": str}]})
+        if any(r["verdict"] == "fail" for r in m["rules"]) and m["verdict"] == "likely to post":
+            m["verdict"] = "at risk"
+        return m
 
-    def one(name):
-        q = (f"{ctx}\n\n{block('claims_ledger', ledger['claims'])}\n\nYour focus, and only this: "
-             f"{spec[name]['focus']}\n\n{prompt('finding_format')}")
-        return name, runner.json(f"2-{name}", base, q, {"strengths": [STRENGTH], "findings": [FINDING]},
-                                 web=spec[name].get("web", False))
+    def persona(name):
+        p = team[name]
+        shape = {"findings": [FINDING], "strengths": [STRENGTH]}
+        ask = f"{ctx}\n\n{p['role']}\n{p['job']}\n\n{prompt('finding')}"
+        if name == "expert":
+            shape["references"] = [{"entry": str, "status": ("ok", "mismatch", "not_found", "not_checked"), "note": str}]
+            ask += ('\nAlso return "references": [{"entry": "first author, year, short title", "status": "ok"|"mismatch"|"not_found"|'
+                    '"not_checked", "note": "the URL you opened, and what differs if it does"}]')
+        return runner.json(f"2-{name}", base, ask, shape, web=p.get("web", False))
 
+    log("1. moderator and four reviewers, each working alone")
     with ThreadPoolExecutor(workers) as ex:
-        raw = dict(ex.map(one, names))
+        mod = ex.submit(moderate)
+        raw = dict(zip(team, ex.map(persona, team)))
+        moderator = mod.result()
+    references = raw["expert"].pop("references")
 
-    log("3. merge")
-    merged = runner.json("3-merge", base, f"{block('pass_results', raw)}\n\n{prompt('merge')}", {
+    log("2. merge, then try to refute each finding")
+    merged = runner.json("3-merge", base, f"{block('reviewer_findings', raw)}\n\n{prompt('merge')}", {
         "findings": [{"id": str, **FINDING, "sources": []}], "strengths": [STRENGTH]})
     for f in merged["findings"]:
         f["quote_found"] = quote_found(f["quote"], paper_norm)
-
-    log("4. try to refute each finding")
-    verdicts = runner.json("4-verify", base, f"{ctx}\n\n{block('findings', merged['findings'])}\n\n{prompt('verify')}", {
+        if set(f["sources"]) == {"reader"} and f["severity"] == "fatal":
+            f["severity"] = "major"
+    verdicts = runner.json("4-advocate", base, f"{ctx}\n\n{block('findings', merged['findings'])}\n\n{prompt('advocate')}", {
         "verdicts": [{"id": str, "verdict": ("keep", "downgrade", "drop"), "severity": SEV, "reason": str}]})
     kept, dropped = apply_verdicts(merged["findings"], verdicts["verdicts"], paper_norm)
     strengths = [s for s in merged["strengths"] if quote_found(s["quote"], paper_norm)]
 
-    log(f"5. score {score_runs} times")
-    # rigor and novelty are scored on scientific findings; presentation is shown apart
-    science = [f for f in kept if set(f.get("sources", [])) != {"presentation"}]
-    style = [f for f in kept if f not in science]
-    q = (f"{ctx}\n\n{block('verified_findings', science)}\n\n{block('presentation_findings', style)}\n\n"
+    log(f"3. {score_runs} separate scores, then the chair")
+    science = [f for f in kept if set(f["sources"]) != {"reader"}]
+    q = (f"{ctx}\n\n{block('verified_findings', science)}\n\n{block('reading_problems', [f for f in kept if f not in science])}\n\n"
          f"{block('strengths', strengths)}\n\n{prompt('score')}")
     shape = {"rigor": float, "novelty": float, "clarity_impact": float, "confidence_1to5": float, "why": str}
 
     def score(i):
-        return runner.json(f"5-score-{i + 1}", base, f"{q}\n\nScoring run {i + 1}.", shape)
+        return runner.json(f"5-score-{i + 1}", base, f"{q}\n\nYou are referee {i + 1}.", shape)
+
+    def chair():
+        return runner.json("6-chair", base, f"{ctx}\n\n{block('verified_findings', kept)}\n\n{prompt('chair')}", {
+            "title": str, "paper_type": str, "summary": str, "central_claim": str,
+            "claims": [{"claim": str, "support": ("strong", "partial", "none")}], "missing_experiment": str,
+            "format_audit": {"ablation_table": str, "teaser_figure": str, "error_bars": str, "verdict_vs_norms": str},
+            "venue_fit": {"verdict": ("good", "partial", "poor"), "reasoning": str},
+            "what_would_move_to_accept": [{"change": str, "effort": str, "fixes": []}]})
 
     with ThreadPoolExecutor(workers) as ex:
+        end = ex.submit(chair)
         samples = list(ex.map(score, range(score_runs)))
+        end = end.result()
     scores, avg, spread = combine_scores(samples, kept)
 
-    log("6. closing parts")
-    end = runner.json("6-synthesis", base, f"{ctx}\n\n{block('verified_findings', kept)}\n\n{prompt('synthesis')}", {
-        "missing_experiment": str,
-        "format_audit": {"ablation_table": str, "teaser_figure": str, "error_bars": str, "verdict_vs_norms": str},
-        "venue_fit": {"verdict": ("good", "partial", "poor"), "reasoning": str},
-        "what_would_move_to_accept": [{"change": str, "effort": str, "fixes": []}]})
+    recheck = None
+    if previous:
+        log("4. check the earlier review's points")
+        old = {k: previous[k] for k in ("weaknesses", "missing_experiment", "blocking") if k in previous} or previous
+        recheck = runner.json("7-recheck", base, f"{ctx}\n\n{block('earlier_review', old)}\n\n{block('new_findings', kept)}\n\n{prompt('recheck')}", {
+            "earlier": [{"weakness": str, "status": ("fixed", "partly", "open"), "quote": str, "left": str, "matches": []}], "new": []})
+        for e in recheck["earlier"]:
+            if e["status"] == "fixed" and not quote_found(e["quote"], paper_norm):
+                e["status"], e["left"] = "open", "marked fixed, but the quote given as proof is not in the paper"
 
     prob, note = calibrate.probability(avg, venue["name"])
     return {
-        "title": ledger["title"], "paper_type": ledger["paper_type"], "venue": venue["name"],
+        "title": end["title"], "paper_type": end["paper_type"], "venue": venue["name"],
         "source": {"file": Path(paper_path).name, "sha256": hashlib.sha256(paper.encode()).hexdigest()[:16]},
-        "summary": ledger["summary"], "central_claim": ledger["central_claim"],
+        "blocking": readiness(kept, moderator, problems, references),
+        "summary": end["summary"], "central_claim": end["central_claim"], "claims": end["claims"],
         "strengths": [s["text"] for s in strengths],
         "weaknesses": kept,
         "missing_experiment": end["missing_experiment"],
+        "arxiv_screen": moderator, "program_checks": problems, "references": references,
         "format_audit": {**end["format_audit"], "measured": counts},
         "venue_fit": end["venue_fit"],
         "scores": scores, "avg_score": avg, "score_spread": spread, "score_reasons": [s["why"] for s in samples],
         "accept_probability_pct": prob, "calibration_note": note,
         "what_would_move_to_accept": end["what_would_move_to_accept"],
-        "claims_ledger": ledger["claims"],
-        "dropped_findings": dropped,
+        "recheck": recheck, "dropped_findings": dropped,
     }
 
 
 def to_markdown(r):
-    s = r["scores"]
-    prob = "not given" if r["accept_probability_pct"] is None else f"{r['accept_probability_pct']}%"
-    L = [f"# Review: {r['title']}", "",
-         f"Judged as: **{r['venue']}**. Average score **{r['avg_score']}/10** "
-         f"(rigor {s['rigor']:g}, novelty {s['novelty']:g}, clarity and impact {s['clarity_impact']:g}; "
-         f"confidence {s['confidence_1to5']:g}/5; runs ranged {r['score_spread'][0]} to {r['score_spread'][1]}).",
-         f"Accept probability: **{prob}**. {r['calibration_note']}", "",
-         "## Central claim", r["central_claim"], "", "## What to change, best value first"]
-    for i, c in enumerate(r["what_would_move_to_accept"], 1):
-        L.append(f"{i}. {c['change']} *Effort: {c['effort']}. Fixes {', '.join(c['fixes']) or 'none listed'}.*")
-    L += ["", "## What is wrong"]
+    """The short report. Everything else stays in review.json."""
+    s, a = r["scores"], r["arxiv_screen"]
+    serious = [f for f in r["weaknesses"] if f["severity"] != "minor"]
     minor = [f for f in r["weaknesses"] if f["severity"] == "minor"]
-    for f in r["weaknesses"]:
-        if f["severity"] == "minor":
-            continue
-        L += [f"### {f['id']} ({f['severity']}): {f['title']}", f["text"], "",
-              f"> {' '.join(f['quote'].split())}", "", f"Where: {f['where']}. Fix: {f['fix']} Effort: {f['effort']}.", ""]
+    L = [f"# {r['title']}", "",
+         f"**{'Not ready' if r['blocking'] else 'Nothing blocking found'}** for {r['venue']}. "
+         f"Score {r['avg_score']}/10 (rigor {s['rigor']:g}, novelty {s['novelty']:g}, clarity {s['clarity_impact']:g}; "
+         f"referees ranged {r['score_spread'][0]} to {r['score_spread'][1]}). arXiv screen: {a['verdict']}."]
+    if r["accept_probability_pct"] is not None:
+        L.append(f"Accept probability {r['accept_probability_pct']}%. {r['calibration_note']}")
+    L += ["", "## Do these, in this order"]
+    for i, c in enumerate(r["what_would_move_to_accept"], 1):
+        L.append(f"{i}. {c['change']} *({c['effort']}; {', '.join(c['fixes']) or 'general'})*")
+    if r["recheck"]:
+        L += ["", "## Since the last review"]
+        L += [f"- **{e['status']}**: {e['weakness']}" + (f". Left: {e['left']}" if e["left"] else "") for e in r["recheck"]["earlier"]]
+    L += ["", f"## Serious problems ({len(serious)})"]
+    for f in serious:
+        L += [f"**{f['id']}, {f['severity']}: {f['title']}** ({f['where']})  ", f"{f['text']}  ",
+              f"> {' '.join(f['quote'].split())}", "", f"Fix: {f['fix']}", ""]
     if minor:
-        L += [f"### Minor points ({len(minor)}; full text in review.json)"]
-        L += [f"- {f['id']} {f['title']}. Fix: {f['fix']}" for f in minor] + [""]
-    L += ["## Missing experiment", r["missing_experiment"], "", "## Strengths"]
-    L += [f"- {x}" for x in r["strengths"]]
-    fa = r["format_audit"]
-    L += ["", "## Format", f"Ablation table {fa['ablation_table']}, teaser figure {fa['teaser_figure']}, "
-          f"error bars {fa['error_bars']}. {fa['verdict_vs_norms']}", "",
-          "## Venue fit", f"**{r['venue_fit']['verdict']}**. {r['venue_fit']['reasoning']}", "", "## Claims and support",
-          "| Claim | Support |", "|---|---|"]
-    L += [f"| {c['claim'].replace('|', '/')} | {c['support']} |" for c in r["claims_ledger"]]
-    if r["dropped_findings"]:
-        L += ["", "## Raised, then dropped after checking"]
-        L += [f"- {f['title']}: {f['why_dropped']}" for f in r["dropped_findings"]]
+        L += [f"## Minor ({len(minor)})"] + [f"- {f['id']} {f['title']}. {f['fix']}" for f in minor] + [""]
+    L += ["## arXiv screen", f"What a moderator would take from the abstract: {a['takeaway']}", ""]
+    L += [f"- {x['rule'].replace('_', ' ')}: **{x['verdict']}**. {x['why']}" for x in a["rules"] if x["verdict"] != "pass"]
+    L += [f"- First fix: {a['first_fix']}"]
+    bad = [x for x in r["references"] if x["status"] in ("not_found", "mismatch")]
+    left = sum(x["status"] == "not_checked" for x in r["references"])
+    L += ["", "## Automatic checks"] + [f"- {p['level']}: {p['check']}. {p['detail']}" for p in r["program_checks"]]
+    L += [f"- reference {x['status'].replace('_', ' ')}: {x['entry']}. {x['note']}" for x in bad]
+    L += [f"- references: {len(r['references'])} listed, {len(bad)} with a problem, {left} not checked"]
+    L += ["", "## Missing experiment", r["missing_experiment"], "", "## Strengths"] + [f"- {x}" for x in r["strengths"]]
     return "\n".join(L) + "\n"

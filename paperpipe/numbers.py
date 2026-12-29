@@ -39,3 +39,16 @@ def unsupported(draft, log, ignore_below=11):
         if not ok:
             bad.append(raw)
     return bad
+
+
+def untraced(draft, log, sources, ignore_below=11):
+    """Numbers in the draft with no source line. A source counts only if its line is in the
+    log and holds that number. It makes the writer point at the line, so you can see
+    which run a number came from. It cannot tell whether the sentence describes that line correctly."""
+    lines = {" ".join(x.split()) for x in log.split("\n") if x.strip()}
+    good = []
+    for s in sources:
+        line = " ".join(str(s.get("log_line", "")).split())
+        if line and any(line in x for x in lines) and not unsupported(str(s.get("value", "")), line, ignore_below=0):
+            good.append(str(s["value"]))
+    return [n for n in unsupported(draft, "\n".join(good), ignore_below) if n not in unsupported(draft, log, ignore_below)]

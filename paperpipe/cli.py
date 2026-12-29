@@ -1,11 +1,11 @@
 import argparse, json, statistics, sys
 from pathlib import Path
 
-from . import calibrate
+from . import calibrate, checks
 from .draft import draft
-from .ingest import load, measure
+from .ingest import measure
 from .llm import ClaudeCLI, LLMError, Manual, Runner
-from .review import block, load_venue, prompt, review, to_markdown
+from .review import load_venue, review, to_markdown
 
 
 def make_runner(a, out):
@@ -28,7 +28,8 @@ def main(argv=None):
     s.add_argument("--venue", default="workshop-short", help="a name in venues/ or a path to a .json")
     s.add_argument("--pdf", type=Path, help="compiled PDF, for page counts when the paper is .tex")
     s.add_argument("--evidence", type=Path, nargs="*", default=[], help="your logs or notes to check claims against")
-    s.add_argument("--passes", nargs="*", help="run only these passes")
+    s.add_argument("--previous", type=Path, help="an earlier review.json; shows what is fixed and what is open")
+    s.add_argument("--category", default="cs.LG", help="arXiv category for the moderator's check")
     s.add_argument("--score-runs", type=int, default=3)
     common(s)
 
@@ -40,11 +41,8 @@ def main(argv=None):
     s.add_argument("--rounds", type=int, default=2)
     common(s)
 
-    s = sub.add_parser("compare", help="match the weaknesses of two reviews")
-    s.add_argument("old", type=Path)
-    s.add_argument("new", type=Path)
-    s.add_argument("--paper", type=Path)
-    common(s)
+    s = sub.add_parser("check", help="the program's own checks only; no model used")
+    s.add_argument("paper", type=Path)
 
     s = sub.add_parser("measure", help="count pages, tables and figures; no model used")
     s.add_argument("paper", type=Path)
@@ -62,23 +60,20 @@ def main(argv=None):
         if a.cmd == "review":
             a.out.mkdir(parents=True, exist_ok=True)
             ev = "\n\n".join(f"# {e.name}\n{e.read_text()}" for e in a.evidence) or None
-            r = review(a.paper, make_runner(a, a.out), load_venue(a.venue), a.pdf, ev, a.passes, a.score_runs, a.workers)
+            r = review(a.paper, make_runner(a, a.out), load_venue(a.venue), a.pdf, ev,
+                       json.loads(a.previous.read_text()) if a.previous else None, a.score_runs, a.workers, a.category)
             (a.out / "review.json").write_text(json.dumps(r, indent=1, ensure_ascii=False))
             (a.out / "review.md").write_text(to_markdown(r))
-            print(f"\naverage {r['avg_score']}/10, {len(r['weaknesses'])} weaknesses, "
-                  f"{len(r['dropped_findings'])} dropped after checking\n{a.out / 'review.md'}")
+            print(f"\n{'not ready' if r['blocking'] else 'nothing blocking found'}: average {r['avg_score']}/10, "
+                  f"{len(r['blocking'])} blocking, {len(r['weaknesses'])} findings, {len(r['dropped_findings'])} dropped, "
+                  f"arXiv screen {r['arxiv_screen']['verdict']}\n{a.out / 'review.md'}")
         elif a.cmd == "draft":
             r = draft(a.idea.read_text(), a.log.read_text(), make_runner(a, a.out), load_venue(a.venue), a.out,
                       a.bib.read_text() if a.bib else None, a.rounds, a.workers)
             print(f"\naverage {r['score']}/10\n{r['paper']}\nRead TODO.md in the same folder first.")
-        elif a.cmd == "compare":
-            q = [block("older_review", a.old.read_text()), block("newer_review", a.new.read_text())]
-            if a.paper:
-                q.append(block("paper", load(a.paper)))
-            r = make_runner(a, a.out).json("compare", prompt("base"), "\n\n".join(q + [prompt("compare")]),
-                                          {"matched": [], "only_old": [], "only_new": [], "summary": str})
-            (a.out / "comparison.json").write_text(json.dumps(r, indent=1, ensure_ascii=False))
-            print(json.dumps(r, indent=1, ensure_ascii=False))
+        elif a.cmd == "check":
+            found = checks.run(a.paper)
+            print("\n".join(f"{x['level']}: {x['check']}. {x['detail']}" for x in found) or "no problems found")
         elif a.cmd == "measure":
             print(json.dumps(measure(a.paper, a.pdf), indent=1))
         elif a.cmd == "norms":

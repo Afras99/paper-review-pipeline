@@ -3,16 +3,10 @@ import json, re
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from .numbers import unsupported
+from . import checks
+from .checks import bib_keys, cite_keys
+from .numbers import unsupported, untraced
 from .review import block, prompt, review
-
-
-def cite_keys(tex):
-    return {k.strip() for g in re.findall(r"\\cite\w*\*?(?:\[[^\]]*\])*\{([^}]+)\}", tex) for k in g.split(",")}
-
-
-def bib_keys(bib):
-    return set(re.findall(r"@\w+\s*\{\s*([^,\s]+)\s*,", bib))
 
 
 def to_bib(papers):
@@ -23,23 +17,25 @@ def to_bib(papers):
     return "\n\n".join(out) + "\n"
 
 
-def problems(tex, log_text, keys):
-    """Hard checks. A draft that fails more of these than the last one is never accepted."""
-    return {"numbers_not_in_log": unsupported(tex, log_text), "unknown_citations": sorted(cite_keys(tex) - keys)}
+def problems(tex, log_text, keys, sources):
+    """Hard checks. A revision that fails more of these than the last draft is never kept."""
+    return {"numbers_not_in_log": unsupported(tex, log_text), "numbers_without_a_source_line": untraced(tex, log_text, sources),
+            "unknown_citations": sorted(cite_keys(tex) - keys)}
 
 
 def n_problems(p):
     return sum(map(len, p.values()))
 
 
+def rank(r):
+    """Lower is better: open fatal findings, then major ones, then the arXiv screen, then the score."""
+    n = lambda sev: sum(f["severity"] == sev for f in r["weaknesses"])
+    screen = ("likely to post", "at risk", "likely declined").index(r["arxiv_screen"]["verdict"])
+    return n("fatal"), n("major"), screen, -r["avg_score"]
+
+
 def better(old, new, old_p, new_p):
-    """Keep a revision only if it adds no hard problem, no fatal finding, and does not lower the score."""
-    fatal = lambda r: sum(f["severity"] == "fatal" for f in r["weaknesses"])
-    if n_problems(new_p) > n_problems(old_p) or fatal(new) > fatal(old):
-        return False
-    if new["avg_score"] != old["avg_score"]:
-        return new["avg_score"] > old["avg_score"]
-    return len(new["weaknesses"]) <= len(old["weaknesses"])
+    return n_problems(new_p) <= n_problems(old_p) and rank(new) <= rank(old)
 
 
 def wrap(title, body):
@@ -83,43 +79,50 @@ def draft(idea, log_text, runner, venue, out, bib=None, rounds=2, workers=4, log
         i, sec = pair
         q = (f"{ctx}\n\n{block('plan', plan)}\n\n{block('references', refs)}\n\n"
              f"Write this section now: {json.dumps(sec, ensure_ascii=False)}\n\n{prompt('section')}")
-        return runner.json(f"d3-section-{i + 1}", base, q, {"latex": str, "notes_for_author": []})
+        return runner.json(f"d3-section-{i + 1}", base, q, {"latex": str, "numbers": [{"value": str, "log_line": str}], "notes_for_author": []})
 
     with ThreadPoolExecutor(workers) as ex:
         parts = list(ex.map(one, enumerate(plan["sections"])))
     title = plan["title_options"][0] if plan["title_options"] else "Untitled"
     best = wrap(title, "\n\n".join(p["latex"] for p in parts))
+    sources = [n for p in parts for n in p["numbers"]]
     notes = [n for p in parts for n in p["notes_for_author"]]
 
-    def judge(tex, n):
+    def judge(tex, n, src):
         f = out / f"draft-{n}.tex"
         f.write_text(tex)
         r = review_fn(f, runner_for(runner, out, n), venue, evidence=log_text, score_runs=3, workers=workers, log=log)
         (out / f"review-{n}.json").write_text(json.dumps(r, indent=1, ensure_ascii=False))
-        return r, problems(tex, log_text, keys)
+        return r, problems(tex, log_text, keys, src)
 
     log("4. review the draft")
-    r, p = judge(best, 0)
-    history = [{"round": 0, "avg_score": r["avg_score"], "hard_problems": p, "kept": True}]
+    r, p = judge(best, 0, sources)
+    history = [{"round": 0, "avg_score": r["avg_score"], "blocking": r["blocking"], "hard_problems": p, "kept": True}]
     for n in range(1, rounds + 1):
+        if not r["blocking"] and not n_problems(p):
+            log("   nothing left to fix")
+            break
         log(f"5. revision {n}")
         rev = runner.json(f"d5-revise-{n}", base, "\n\n".join([
-            ctx, block("draft_body", body_of(best)), block("review", {"weaknesses": r["weaknesses"]}),
+            ctx, block("draft_body", body_of(best)), block("review", {k: r[k] for k in ("weaknesses", "arxiv_screen", "program_checks")}),
             block("hard_problems", p), block("allowed_citation_keys", sorted(keys)), prompt("revise")]),
-            {"latex": str, "worklog": []})
+            {"latex": str, "numbers": [{"value": str, "log_line": str}], "worklog": []})
         cand = wrap(title, rev["latex"])
-        r2, p2 = judge(cand, n)
+        r2, p2 = judge(cand, n, sources + rev["numbers"])
         ok = better(r, r2, p, p2)
-        history.append({"round": n, "avg_score": r2["avg_score"], "hard_problems": p2, "kept": ok, "worklog": rev["worklog"]})
+        history.append({"round": n, "avg_score": r2["avg_score"], "blocking": r2["blocking"], "hard_problems": p2, "kept": ok, "worklog": rev["worklog"]})
         if not ok:
             log("   no better than before, so the earlier draft stays")
             break
         best, r, p = cand, r2, p2
+        sources += rev["numbers"]
 
     (out / "paper.tex").write_text(best)
     (out / "history.json").write_text(json.dumps(history, indent=1, ensure_ascii=False))
     todo = ["# Before you use this draft", "", "This is a starting point. Rewrite it in your own words and check every claim.", ""]
     todo += [f"- Number not found in your log: `{x}`" for x in p["numbers_not_in_log"]]
+    todo += [f"- Number with no source line, check it is the right run and metric: `{x}`" for x in p["numbers_without_a_source_line"]]
+    todo += [f"- Still open: {x}" for x in r["blocking"]]
     todo += [f"- Citation key with no entry: `{x}`" for x in p["unknown_citations"]]
     todo += [f"- Evidence a referee will ask for: {g}" for g in plan["gaps"]] + [f"- {x}" for x in notes]
     (out / "TODO.md").write_text("\n".join(todo) + "\n")

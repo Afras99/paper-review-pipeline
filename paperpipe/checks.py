@@ -1,0 +1,89 @@
+"""Checks a program can settle, run before any model. Limits come from arXiv's help pages:
+info.arxiv.org/help/prep.html, /policies/format_requirements.html and /moderation."""
+import re
+from pathlib import Path
+
+from .ingest import load
+
+LEFTOVERS = (r"as an ai language model|as a large language model|i hope this helps|certainly[!,] here|"
+             r"here is (?:the|a) revised|\[insert [^\]]+\]|lorem ipsum|regenerate response")
+UNFINISHED = (r"[^.\n]*\b(?:is the next step|are the next step|we plan to|we are currently|work in progress|"
+              r"preliminary (?:results|draft|version)|will be added|to be completed)\b[^.\n]*")
+
+
+def cite_keys(tex):
+    return {k.strip() for g in re.findall(r"\\cite\w*\*?(?:\[[^\]]*\])*\{([^}]+)\}", tex) for k in g.split(",")}
+
+
+def bib_keys(bib):
+    return set(re.findall(r"@(?!comment|string|preamble)\w+\s*\{\s*([^,\s]+)\s*,", bib, re.I))
+
+
+def abstract_of(text):
+    m = re.search(r"\\begin\{abstract\}(.*?)\\end\{abstract\}", text, re.S)
+    if not m:
+        m = re.search(r"^#*\s*Abstract\s*$(.*?)^#*\s*(?:1|I)?\.?\s*Introduction\s*$", text, re.S | re.M | re.I)
+    return " ".join(m.group(1).split()) if m else ""
+
+
+def headings(text):
+    h = re.findall(r"\\(?:sub)*section\*?\{([^}]*)\}", text)
+    return h or [x.strip("# ").strip() for x in re.findall(r"^#+ .+$|^\d+(?:\.\d+)*\s+[A-Z][^\n]{2,60}$", text, re.M)]
+
+
+def bib_text(path, text):
+    names = [n.strip() for g in re.findall(r"\\bibliography\{([^}]+)\}", text) for n in g.split(",")]
+    files = [Path(path).parent / (n if n.endswith(".bib") else n + ".bib") for n in names]
+    return "\n".join(f.read_text(errors="replace") for f in files if f.exists())
+
+
+def run(path, measured=None):
+    """Return [{check, level, detail}] for problems only. level: 'must fix' or 'look'."""
+    path = Path(path)
+    text, out = load(path), []
+
+    def add(check, level, detail):
+        out.append({"check": check, "level": level, "detail": detail})
+
+    ab = abstract_of(text)
+    if not ab:
+        add("abstract", "look", "no abstract found by the program")
+    else:
+        if len(ab) > 1920:
+            add("abstract length", "must fix", f"{len(ab)} characters; arXiv rejects more than 1,920")
+        n = len(re.findall(r"(?<![\w.-])\d[\d,.]*%?", re.sub(r"\\cite\w*\{[^}]*\}", "", ab)))
+        if n > 8:
+            add("abstract is dense", "look", f"{n} numbers in the abstract; this tool's own limit is 8")
+    for m in list(re.finditer(LEFTOVERS, text, re.I))[:5]:
+        add("leftover AI or template text", "must fix", m.group(0))
+    marks = re.findall(r"\\todo\{[^}]*\}|\bTODO\b|\bTBD\b|\bXXX\b|\?\?",
+                       re.sub(r"\\(?:re)?newcommand.*", "", text))
+    if marks:
+        add("unfinished marks", "must fix", f"{len(marks)}, first: {marks[0][:80]}")
+    for s in re.findall(UNFINISHED, text, re.I)[:4]:
+        add("reads as unfinished", "look", " ".join(s.split())[:200])
+    if not re.search(r"\b(?:AI|LLM|language model|ChatGPT|Claude|Gemini)\b[^.]{0,80}\b(?:assist\w*|drafting|editing|writing)\b"
+                     r"|use of (?:generative )?AI|\bAI(?: use| tools?)\b", text, re.I):
+        add("AI use statement", "look", "none found; arXiv and many venues ask you to report significant AI use")
+    if not re.search(r"github\.com|gitlab\.com|huggingface\.co|zenodo\.org|anonymous\.4open", text, re.I):
+        add("code or data link", "look", "none found")
+
+    if path.suffix == ".tex":
+        labels = set(re.findall(r"\\label\{([^}]+)\}", text))
+        refs = {r.strip() for g in re.findall(r"\\(?:eq|auto|c|C)?ref\{([^}]+)\}", text) for r in g.split(",")}
+        if refs - labels:
+            add("broken references", "must fix", ", ".join(sorted(refs - labels)))
+        for f in re.findall(r"\\includegraphics(?:\[[^\]]*\])?\{([^}]+)\}", text):
+            base = path.parent / f
+            if not any(p.exists() for p in [base] + [Path(str(base) + e) for e in (".pdf", ".png", ".jpg", ".jpeg", ".eps")]):
+                add("missing figure file", "must fix", f)
+        if re.search(r"\\usepackage(?:\[[^\]]*\])?\{lineno\}|\\linenumbers", text):
+            add("line numbers", "must fix", "arXiv asks for none; remove lineno for the arXiv version")
+        bib = bib_text(path, text)
+        if bib:
+            missing = cite_keys(text) - bib_keys(bib) - {"*"}
+            if missing:
+                add("citations with no entry", "must fix", ", ".join(sorted(missing)))
+        elif cite_keys(text) and "\\bibitem" not in text:
+            add("bibliography", "look", "the .bib file was not found, so references were not checked by the program")
+    return out

@@ -1,10 +1,10 @@
-Several passes reviewed the same paper separately. Merge their findings.
-- Join findings that share one root cause. Keep the strongest quote and list every source pass.
-- Do not add new findings and do not drop any for being unwelcome.
-- Keep the highest severity given, unless the merged text clearly does not justify it.
-- Order by how much each one would change a decision.
+Several reviewers read the same paper separately. Merge their findings.
+- Join findings with one root cause. Keep the best quote and list every source.
+- Add nothing new. Keep the highest severity given, unless the joined text clearly does not justify it.
+- Order by how much each would change a decision.
+- Keep every fatal and major finding. Keep at most 8 minor ones.
 
 Return:
-{"findings": [{"id": "F1", "title": str, "text": str, "quote": str, "where": str, "severity": "fatal"|"major"|"minor", "fix": str, "effort": str, "sources": ["evidence"]}],
+{"findings": [{"id": "F1", "title": str, "text": "under 80 words", "quote": str, "where": str, "severity": "fatal"|"major"|"minor", "fix": "under 40 words", "effort": str, "sources": ["auditor"]}],
  "strengths": [{"text": str, "quote": str}]}
-Keep at most 7 strengths, each specific to this paper.
+Keep at most 4 strengths.
