@@ -1,15 +1,15 @@
-import argparse, json, statistics, sys
+import argparse, datetime, json, statistics, sys
 from pathlib import Path
 
-from . import calibrate, checks
+from . import bench, calibrate, checks
 from .draft import draft
 from .ingest import measure
 from .llm import ClaudeCLI, LLMError, Manual, Runner
 from .review import load_venue, review, to_markdown
 
 
-def make_runner(a, out):
-    backend = Manual(out / "manual") if a.backend == "manual" else ClaudeCLI(a.model)
+def make_runner(a, out, block=()):
+    backend = Manual(out / "manual") if a.backend == "manual" else ClaudeCLI(a.model, block=block)
     return Runner(backend, out / "stages", f"{a.backend}:{a.model}")
 
 
@@ -39,6 +39,19 @@ def main(argv=None):
     s.add_argument("--bib", type=Path)
     s.add_argument("--venue", default="workshop-short")
     s.add_argument("--rounds", type=int, default=1)
+    common(s)
+
+    s = sub.add_parser("bench", help="review papers that have real reviews, and compare")
+    s.add_argument("set", type=Path, help="JSON list of papers with their real reviews and decisions")
+    s.add_argument("--pdfs", type=Path, required=True)
+    s.add_argument("--venue", default="iclr-main")
+    s.add_argument("--only", nargs="*", help="paper ids")
+    s.add_argument("--tag", default="", help="suffix for a repeat run, for example -b")
+    common(s)
+
+    s = sub.add_parser("learn", help="turn misses from a bench run into rules for later reviews")
+    s.add_argument("bench", type=Path, help="a bench.json")
+    s.add_argument("--records", type=Path, default=Path("bench"))
     common(s)
 
     s = sub.add_parser("check", help="the program's own checks only; no model used")
@@ -71,6 +84,14 @@ def main(argv=None):
             r = draft(a.idea.read_text(), a.log.read_text(), make_runner(a, a.out), load_venue(a.venue), a.out,
                       a.bib.read_text() if a.bib else None, a.rounds, a.workers)
             print(f"\naverage {r['score']}/10\n{r['paper']}\nRead TODO.md in the same folder first.")
+        elif a.cmd == "bench":
+            a.out.mkdir(parents=True, exist_ok=True)
+            r = bench.run(a.set, a.pdfs, a.out, lambda d: make_runner(a, d, bench.BLOCK), a.venue, a.only, a.tag)
+            print(json.dumps(r["summary"], indent=1))
+        elif a.cmd == "learn":
+            a.out.mkdir(parents=True, exist_ok=True)
+            for x in bench.learn(json.loads(a.bench.read_text())["rows"], make_runner(a, a.out), a.records, str(datetime.date.today())):
+                print(f"{x['role']}: {x['text']} ({len(x['papers'])} papers)")
         elif a.cmd == "check":
             found = checks.run(a.paper)
             print("\n".join(f"{x['level']}: {x['check']}. {x['detail']}" for x in found) or "no problems found")

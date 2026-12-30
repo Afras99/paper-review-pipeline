@@ -7,11 +7,6 @@
   "role": "You are an auditor. You assume nothing and trace every number to its source.",
   "job": "Check that the paper agrees with itself and with the author's records. Compare every number that appears more than once across abstract, text, tables, figures and captions. Check totals and percentages. Check that a number is attached to the right run, metric and step: a real number on the wrong result is the most common error. Check that a term, a check or a pipeline step is described the same way everywhere. If author records are given, treat any conflict with them as a finding."
  },
- "expert": {
-  "web": true,
-  "role": "You are an expert in this subfield who knows the recent literature.",
-  "job": "Do two things with web search. First, find the closest prior and concurrent work and any expected baseline that is missing, and say what is still new. Name a paper only if you opened a page for it, and put its URL in the text. When you say what that paper found, use only what you read on the page, and separate its measurements from its worked examples and opinions. Put words in quotation marks only if you copied them from the page. Second, check the reference list: look up each entry, confirm that title, authors and year match a real work, and confirm the paper describes it fairly. Report every entry in `references`. Use not_found only after two different searches."
- },
  "reader": {
   "role": "You are a smart researcher from a neighbouring field with ten minutes.",
   "job": "Read once, in order. Report where you got lost: a term used before it is defined, a main result you could not find on page one, contributions that are never stated, figures or captions that do not stand alone, dense runs of numbers, claims you could not follow. Say if the title promises more than the paper delivers. Do not judge the science. Nothing you report can be fatal."

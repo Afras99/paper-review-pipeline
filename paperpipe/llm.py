@@ -7,6 +7,10 @@ class LLMError(RuntimeError):
     pass
 
 
+class LimitError(LLMError):
+    """The plan's usage limit. Finished stages are saved, so the same command continues later."""
+
+
 def extract_json(text):
     """Return the first complete JSON object in a reply, with or without a code fence."""
     dec = json.JSONDecoder()
@@ -55,15 +59,19 @@ def check_shape(obj, shape, path=""):
 
 
 class ClaudeCLI:
-    def __init__(self, model="opus", timeout=1500):
-        self.model, self.timeout = model, timeout
+    LIGHT = {"1-refs": "haiku"}  # copying text needs no large model
+
+    def __init__(self, model="opus", timeout=1500, block=()):
+        self.model, self.timeout, self.block = model, timeout, block
 
     def __call__(self, stage, system, prompt, web=False):
         tools = "WebSearch,WebFetch" if web else ""
-        cmd = ["claude", "-p", "--output-format", "json", "--model", self.model,
+        cmd = ["claude", "-p", "--output-format", "json", "--model", self.LIGHT.get(stage, self.model),
                "--no-session-persistence", "--system-prompt", system, "--tools", tools]
         if web:
             cmd += ["--allowedTools", tools]
+            if self.block:
+                cmd += ["--disallowedTools", ",".join(f"WebFetch(domain:{d})" for d in self.block)]
         try:
             r = subprocess.run(cmd, input=prompt, capture_output=True, text=True, timeout=self.timeout)
         except FileNotFoundError:
@@ -75,7 +83,8 @@ class ClaudeCLI:
         except ValueError:
             raise LLMError(f"{stage}: claude failed: {(r.stderr or r.stdout)[-500:]}")
         if out.get("is_error"):
-            raise LLMError(f"{stage}: {out.get('result')}")
+            kind = LimitError if re.search(r"limit|resets", str(out.get("result")), re.I) else LLMError
+            raise kind(f"{stage}: {out.get('result')}")
         return out.get("result", "")
 
 

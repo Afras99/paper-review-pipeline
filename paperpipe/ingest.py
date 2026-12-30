@@ -36,12 +36,27 @@ def pdf_text(path):
     return r.stdout
 
 
+def clean_pdf(text):
+    """Drop margin line numbers and running heads, which break sentences and quotes."""
+    text = re.sub(r"^[ \t]*\d{3}[ \t]*$\n?", "", text, flags=re.M) if len(re.findall(r"^[ \t]*\d{3}[ \t]*$", text, re.M)) > 100 else text
+    # small capitals come out as "I NTRODUCTION"; join them on lines that are all capitals
+    text = re.sub(r"^[^a-z\n]*[A-Z] [A-Z]{2,}[^a-z\n]*$", lambda m: re.sub(r"\b([A-Z]) (?=[A-Z]{2,})", r"\1", m.group(0)), text, flags=re.M)
+    return re.sub(r"^[ \t\f]*(?:Under review as a|Published as a) (?:conference|workshop) paper at .*$\n?", "", text, flags=re.M)
+
+
+def shorten(text, limit=140000):
+    """Very long papers: keep the start, which holds the main text, and say what was cut."""
+    if len(text) <= limit:
+        return text
+    return text[:limit] + f"\n\n[The last {len(text) - limit} characters, usually appendix, were cut to save space. Do not report anything as missing if it could be there.]"
+
+
 def load(path):
     path = Path(path)
     if path.suffix == ".tex":
         return expand_inputs(path)
     if path.suffix == ".pdf":
-        return pdf_text(path)
+        return clean_pdf(pdf_text(path))
     return path.read_text(errors="replace")
 
 

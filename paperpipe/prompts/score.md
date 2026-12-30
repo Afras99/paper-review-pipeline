@@ -6,7 +6,8 @@ Scale 1 to 10, against this venue's own bar:
 - rigor: do the experiments establish the claims?
 - novelty: what does the field learn that it did not have?
 - clarity_impact: can a reader follow it, and will they use it?
+- recommendation: accept if the paper clears this venue's bar, given that real papers always have some weaknesses.
 An open fatal finding caps rigor at 4.
 
 Return:
-{"rigor": number, "novelty": number, "clarity_impact": number, "confidence_1to5": number, "why": "two sentences naming the findings that set the scores"}
+{"rigor": number, "novelty": number, "clarity_impact": number, "confidence_1to5": number, "recommendation": "accept"|"reject", "why": "two sentences naming the findings that set the scores"}

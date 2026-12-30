@@ -2,7 +2,7 @@ import json, re, sys, tempfile, unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
-from paperpipe import calibrate, checks
+from paperpipe import bench, calibrate, checks, refs
 from paperpipe.cli import main
 from paperpipe.draft import better, draft
 from paperpipe.ingest import load, measure, norm_text, quote_found
@@ -36,8 +36,12 @@ class Fake:
             d = {"strengths": [], "findings": [F]}
             if stage == "2-experimentalist":
                 d["design_check"] = [{"item": "ablation", "status": "problem", "note": "three changes at once"}, {"item": "seeds", "status": "ok", "note": ""}]
-            if stage == "2-expert":
-                d["references"] = [{"entry": "A 2020", "status": "ok", "note": "u"}, {"entry": "Ghost 2025", "status": "not_found", "note": "two searches"}]
+                d["reproduce"] = {"hardware": "h", "time_and_cost": "t", "software_and_data": "s", "missing": ["seed"], "smallest_check": "c", "verdict": "easy"}
+            if stage == "2-prior":
+                d["prior"] = [{"title": "Old", "year": "2024", "url": "https://example.org", "overlap": "same setup", "same": "s", "differs": "d", "cited": False}]
+            if stage == "2-references":
+                d = {"existence": [{"entry": "Ghost 2025", "status": "not_found", "note": "two searches"}],
+                     "support": [{"entry": "A 2020", "claim": "The proposer collapses", "verdict": "supports", "note": "n", "url": "u"}]}
         elif stage == "3-merge":
             d = {"findings": [{"id": "F1", **F, "sources": ["experimentalist"]},
                               {"id": "F2", **F, "quote": "words that are not in the paper", "sources": ["auditor"]},
@@ -50,7 +54,7 @@ class Fake:
                               {"id": "F3", "verdict": "drop", "severity": "minor", "reason": "duplicate"},
                               {"id": "F4", "verdict": "downgrade", "severity": "minor", "reason": "small"}]}
         elif stage.startswith("5-"):
-            d = {"rigor": 4, "novelty": self.score, "clarity_impact": 6, "confidence_1to5": 4, "why": "w"}
+            d = {"rigor": 4, "novelty": self.score, "clarity_impact": 6, "confidence_1to5": 4, "why": "w", "recommendation": "reject"}
         elif stage == "6-chair":
             d = {"title": "T", "paper_type": "analysis", "summary": "s", "central_claim": "c", "claims": [{"claim": "x", "support": "partial"}],
                  "missing_experiment": "m", "venue_fit": {"verdict": "good", "reasoning": "r"},
@@ -75,6 +79,9 @@ class Fake:
 
 class Tests(unittest.TestCase):
     def setUp(self):
+        real = refs.look_up
+        refs.look_up = lambda ref, sources=(): {**ref, "status": "ok", "url": "u", "note": ""}
+        self.addCleanup(setattr, refs, "look_up", real)
         self.tmp = tempfile.TemporaryDirectory()
         self.d = Path(self.tmp.name)
         self.addCleanup(self.tmp.cleanup)
@@ -110,9 +117,11 @@ class Tests(unittest.TestCase):
         self.assertEqual(r["strengths"], ["clear"])
         self.assertEqual(r["avg_score"], 5.0)
         self.assertIsNone(r["accept_probability_pct"])
-        self.assertEqual([s for s, web in fake.calls if web], ["2-expert"])
+        self.assertEqual({s for s, web in fake.calls if web}, {"2-prior", "2-references"})
         self.assertIn("F1, major", to_markdown(r))
-        self.assertEqual(len(fake.calls), 11)
+        self.assertEqual(len(fake.calls), 12)
+        self.assertIn("not cited", to_markdown(r))
+        self.assertIn("What it takes to reproduce", to_markdown(r))
         self.assertEqual(len(r["blocking"]), 3, r["blocking"])
         self.assertIn("Ghost 2025", " ".join(r["blocking"]))
         self.assertIn("**Not ready**", to_markdown(r))
@@ -231,6 +240,54 @@ class Tests(unittest.TestCase):
 
     def test_cli_measure(self):
         self.assertEqual(main(["measure", str(self.d / "p.tex")]), 0)
+
+
+class TestReferences(unittest.TestCase):
+    REF = {"key": "a", "title": "Deep {R}einforcement Learning that Matters", "author": "Henderson", "year": "2017"}
+
+    def hit(self, **k):
+        return {"title": "Deep Reinforcement Learning That Matters", "authors": ["Peter Henderson", "Riashat Islam"], "year": 2018, "url": "u", **k}
+
+    def status(self, *hits, ref=None):
+        return refs.look_up(ref or self.REF, [lambda t, a: hits])["status"]
+
+    def test_look_up(self):
+        self.assertEqual(self.status(self.hit()), "ok")
+        self.assertEqual(self.status(self.hit(authors=["Someone Else"])), "mismatch")
+        self.assertEqual(self.status(self.hit(year=2009)), "mismatch")
+        self.assertEqual(self.status(self.hit(title="Deep Learning")), "not_found")
+        self.assertEqual(self.status(self.hit(authors=["X"]), self.hit()), "ok", "a later good hit wins")
+
+    def test_index_down_is_not_a_missing_paper(self):
+        def down(t, a):
+            raise OSError
+        self.assertEqual(refs.look_up(self.REF, [down, lambda t, a: []])["status"], "not_checked")
+
+    def test_bib(self):
+        bib = "@misc{x1,\n title={A {N}ested Title},\n author={Smith, Jo and Lee, K},\n year=2020\n}\n@article{y2,\n title={Other},\n author={Ann B. Ray},\n year={2021}\n}"
+        self.assertEqual([(r["title"], r["author"], r["year"]) for r in refs.parse_bib(bib)], [("A {N}ested Title", "smith", "2020"), ("Other", "ray", "2021")])
+        self.assertEqual(len(refs.parse_bib(bib, {"x1"})), 1)
+
+    def test_program_alone_never_calls_a_paper_missing(self):
+        from paperpipe.review import settle
+        row = {"key": "a", "title": "A long title about things", "status": "not_found", "note": "n", "url": ""}
+        self.assertEqual(settle([row], [])[0]["status"], "not_checked")
+        self.assertEqual(settle([row], [{"entry": "A long title about things", "status": "not_found", "note": "two searches"}])[0]["status"], "not_found")
+
+
+class TestBench(unittest.TestCase):
+    def test_summary(self):
+        base = {"fatal": 0, "major": 1, "findings": 4, "main_points": 3, "main_found": 2, "shared_points": 1, "shared_found": 1, "findings_shared_with_reviewers": 2,
+                "missed": [{"point": "p", "kind": "novelty", "raised_by": 1}]}
+        rows = [{**base, "paper_id": str(i), "real_decision": d, "real_score": h, "tool_score": t, "tool_says": s}
+                for i, (d, h, t, s) in enumerate([("Accept (Poster)", 6, 6, "accept"), ("Reject", 3, 4, "reject"), ("Reject", 4, 5, "accept")])]
+        r = bench.summary(rows)
+        self.assertEqual((r["decision_agrees"], r["auc"], r["score_order_vs_reviewers"], r["main_points_found"]), (2, 1, 1.0, "6/9"))
+
+    def test_line_numbers_and_heads_go(self):
+        from paperpipe.ingest import clean_pdf
+        t = "Under review as a conference paper at ICLR 2026\n" + "\n".join(f"{i:03d}" for i in range(150)) + "\nI NTRODUCTION\nText 512 stays."
+        self.assertEqual(clean_pdf(t).strip(), "INTRODUCTION\nText 512 stays.")
 
 
 class TestCheckFalseAlarms(unittest.TestCase):
