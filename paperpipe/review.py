@@ -1,4 +1,4 @@
-"""The review stages. Output keeps the field names of the mentor review this was modelled on."""
+"""The review stages. Output keeps the field names of the review this was modelled on."""
 import hashlib, json, re, statistics
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path

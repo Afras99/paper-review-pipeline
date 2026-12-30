@@ -3,5 +3,5 @@
  "bar": "A demonstrated improvement, or an analysis whose conclusions hold across seeds and settings.",
  "page_limit": "check the current call for papers",
  "norms": {"pages_median": 9, "tables_mean": 3.4, "figures_mean": 4.4, "papers_with_ablation_table_pct": 63},
- "norms_source": "Quoted from the mentor's November 2026 review. Not checked against AAAI papers by this pipeline."
+ "norms_source": "Quoted from another automated review, November 2026. Not checked against AAAI papers by this pipeline."
 }

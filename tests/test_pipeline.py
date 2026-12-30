@@ -129,7 +129,7 @@ class Tests(unittest.TestCase):
         review(self.d / "p.tex", self.runner(again), load_venue("workshop-short"), log=self.log)
         self.assertEqual(again.calls, [], "a second run should reuse saved stages")
 
-    def test_fields_match_the_mentor_review(self):
+    def test_fields_match_the_original_review(self):
         want = {"title", "paper_type", "summary", "central_claim", "strengths", "weaknesses", "missing_experiment", "format_audit",
                 "venue_fit", "scores", "avg_score", "accept_probability_pct", "calibration_note", "what_would_move_to_accept"}
         r = review(self.d / "p.tex", self.runner(Fake()), load_venue("aaai-main"), log=self.log)
@@ -308,6 +308,28 @@ class TestCheckFalseAlarms(unittest.TestCase):
     def test_naming_a_model_is_not_an_ai_statement(self):
         self.assertIn("AI use statement", self.found("The language model we used has 0.5B parameters."))
         self.assertNotIn("AI use statement", self.found("We used AI assistance for editing the text."))
+
+
+
+class AsOf(unittest.TestCase):
+    def test_later_work_is_left_out(self):
+        from paperpipe.review import after
+        day = "2025-09-24"
+        self.assertTrue(after({"url": "https://arxiv.org/html/2602.02988v1", "year": "2026"}, day))
+        self.assertTrue(after({"url": "https://example.org/x", "year": "2026"}, day))
+        self.assertFalse(after({"url": "https://arxiv.org/abs/2509.12345", "year": "2025"}, day))
+
+    def test_index_that_answers_the_second_time_counts(self):
+        from paperpipe import refs
+        calls = []
+
+        def flaky(title, author):
+            calls.append(1)
+            if len(calls) == 1:
+                raise OSError("busy")
+            return [{"title": title, "authors": ["Ann Lee"], "year": 2020, "url": "u"}]
+        ref = {"key": "a", "title": "A long enough title here", "author": "Lee", "year": "2020"}
+        self.assertEqual(refs.look_up(ref, (flaky,), pause=0)["status"], "ok")
 
 
 if __name__ == "__main__":
