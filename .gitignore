@@ -1,5 +1,29 @@
+# Private: paper drafts, reviews and test results
+/out/
+/bench/
+/calibration/
+/papers/
+/drafts/
+*.pdf
+*.tgz
+*.zip
+*.log
+
+# Secrets
+.env
+.env.*
+*.pem
+*.key
+
+# Python
 __pycache__/
 *.pyc
-/out/
-/calibration/
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+
+# Editor and system files
 .DS_Store
+.idea/
+.vscode/
