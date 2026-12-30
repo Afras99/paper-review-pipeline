@@ -36,9 +36,17 @@ def references(paper, bib, runner, base, look_up=refs.look_up_all, log=print):
     if f.exists() and json.loads(f.read_text())["key"] == key:
         return json.loads(f.read_text())["data"]
     data = look_up(found, log=log)
-    if not any(x["status"] == "not_checked" for x in data):
-        f.write_text(json.dumps({"key": key, "data": data}, indent=1, ensure_ascii=False))
+    f.write_text(json.dumps({"key": key, "data": data}, indent=1, ensure_ascii=False))
     return data
+
+
+def after(work, as_of):
+    """True if a paper came out after the date the review is judged at. work: {year, url}."""
+    m = re.search(r"arxiv\.org/\S*?(\d\d)(\d\d)\.\d{4,5}", work["url"])
+    if m and 1 <= int(m[2]) <= 12:
+        return (2000 + int(m[1]), int(m[2])) > (int(as_of[:4]), int(as_of[5:7]))
+    year = re.search(r"\d{4}", work["year"])
+    return bool(year) and int(year[0]) > int(as_of[:4])
 
 
 def settle(lookup, existence):
@@ -123,7 +131,7 @@ def readiness(findings, moderator, problems, references, support=()):
 
 
 def review(paper_path, runner, venue, pdf=None, evidence=None, previous=None, score_runs=3, workers=4,
-           category="cs.LG", look_up=refs.look_up_all, log=print):
+           category="cs.LG", look_up=refs.look_up_all, as_of=None, log=print):
     paper = load(paper_path)
     full = paper
     bib = checks.bib_text(paper_path, paper)
@@ -135,6 +143,8 @@ def review(paper_path, runner, venue, pdf=None, evidence=None, previous=None, sc
     ctx = [block("paper", paper), block("venue_profile", venue), block("measured_format", counts)]
     if bib:
         ctx.insert(1, block("bibliography", bib))
+    if as_of:
+        ctx.append(block("judged_as_of", f"{as_of}. Judge the paper as a reviewer would have on that date. Work that first appeared later is not a gap, a missing citation or a missing baseline."))
     if evidence:
         ctx.append(block("author_records", evidence))
     ctx = "\n\n".join(ctx)
@@ -157,10 +167,6 @@ def review(paper_path, runner, venue, pdf=None, evidence=None, previous=None, sc
         p = team[name]
         shape = {"findings": [FINDING], "strengths": [STRENGTH]}
         ask = f"{ctx}\n\n{p['role']}\n{p['job']}{lessons(name)}\n\n{prompt('finding')}"
-        if name == "expert":
-            shape["references"] = [{"entry": str, "status": ("ok", "mismatch", "not_found", "not_checked"), "note": str}]
-            ask += ('\nAlso return "references": [{"entry": "first author, year, short title", "status": "ok"|"mismatch"|"not_found"|'
-                    '"not_checked", "note": "the URL you opened, and what differs if it does"}]')
         if name == "experimentalist":
             shape["design_check"] = [{"item": str, "status": ("ok", "problem", "not_applicable"), "note": str}]
             shape["reproduce"] = {"hardware": str, "time_and_cost": str, "software_and_data": str, "missing": [], "smallest_check": str,
@@ -176,7 +182,7 @@ def review(paper_path, runner, venue, pdf=None, evidence=None, previous=None, sc
     def cite_check():
         return runner.json("2-references", base, f"{ctx}\n\n{block('lookup', [x for x in lookup if x['status'] != 'ok'])}\n\n{prompt('references')}", {
             "existence": [{"entry": str, "status": ("ok", "mismatch", "not_found"), "note": str}],
-            "support": [{"entry": str, "claim": str, "verdict": ("supports", "partly", "contradicts", "unclear"), "note": str, "url": str}]}, web=True)
+            "support": [{"entry": str, "claim": str, "verdict": ("supports", "partly", "wrong source", "contradicts", "unclear"), "note": str, "url": str}]}, web=True)
 
     log("1. references, then six readers, each working alone")
     lookup = references(full, bib, runner, base, look_up, log)
@@ -186,6 +192,9 @@ def review(paper_path, runner, venue, pdf=None, evidence=None, previous=None, sc
         moderator, raw["prior"], cited = mod.result(), pri.result(), cit.result()
     refs_out = settle(lookup, cited["existence"])
     similar = raw["prior"].pop("prior")
+    if as_of:
+        similar = [x for x in similar if not after(x, as_of)]
+        raw["prior"]["findings"] = [f for f in raw["prior"]["findings"] if not any(after({"url": u, "year": ""}, as_of) for u in re.findall(r"\S*arxiv\.org/\S+", f["text"] + " " + f["fix"]))]
     design, reproduce = raw["experimentalist"].pop("design_check"), raw["experimentalist"].pop("reproduce")
     for c in cited["support"]:
         c["claim_found"] = quote_found(c["claim"], paper_norm)
@@ -297,7 +306,7 @@ def to_markdown(r):
     left = sum(x["status"] == "not_checked" for x in r["references"])
     L += ["", "## Automatic checks"] + [f"- {p['level']}: {p['check']}. {p['detail']}" for p in r["program_checks"]]
     L += [f"- reference {x['status'].replace('_', ' ')}: {x['entry']}. {x['note']}" for x in bad]
-    L += [f"- citation {c['verdict']}: {c['entry']}. Paper says: \"{c['claim']}\". Source: {c['note']} {c['url']}" for c in r["citation_support"] if c["verdict"] in ("partly", "contradicts")]
+    L += [f"- citation {c['verdict']}: {c['entry']}. Paper says: \"{c['claim']}\". Source: {c['note']} {c['url']}" for c in r["citation_support"] if c["verdict"] in ("partly", "wrong source", "contradicts")]
     L += [f"- citations read at the source: {len(r['citation_support'])}, {sum(c['verdict'] == 'supports' for c in r['citation_support'])} support the sentence"]
     L += [f"- references: {len(r['references'])} listed, {len(bad)} with a problem, {left} not checked"]
     L += ["", "## Missing experiment", r["missing_experiment"], "", "## Strengths"] + [f"- {x}" for x in r["strengths"]]

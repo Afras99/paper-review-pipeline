@@ -92,14 +92,20 @@ def judge(ref, hits):
     return best
 
 
-def look_up(ref, sources=(crossref, openalex, arxiv)):
+def look_up(ref, sources=(crossref, openalex, arxiv), pause=3):
     if not plain(ref["title"]):
         return {**ref, "status": "not_checked", "url": "", "note": "no title could be read"}
     best, failed = None, 0
     for src in sources:
-        try:
-            hit = judge(ref, list(src(ref["title"], ref["author"])))
-        except Exception:
+        for again in (True, False):
+            try:
+                hit = judge(ref, list(src(ref["title"], ref["author"])))
+                break
+            except Exception:
+                hit = None
+                if again:
+                    time.sleep(pause)
+        else:
             failed += 1
             continue
         if hit and hit["status"] == "ok":

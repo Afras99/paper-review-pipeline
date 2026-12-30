@@ -107,7 +107,7 @@ def run(set_file, pdfs, out, make_runner, venue="iclr-main", only=None, tag="", 
             if (d / "review.json").exists():
                 rev = json.loads((d / "review.json").read_text())
             else:
-                rev = review(paper, rn, load_venue(venue), log=log)
+                rev = review(paper, rn, load_venue(venue), as_of=p.get("as_of"), log=log)
                 (d / "review.json").write_text(json.dumps(rev, indent=1, ensure_ascii=False))
                 (d / "review.md").write_text(to_markdown(rev))
             r = row(p, rev, compare(rev, p["human_reviews"], rn))
