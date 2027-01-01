@@ -14,13 +14,54 @@ KINDS = ("novelty", "baselines", "breadth of experiments", "ablation", "statisti
          "reproducibility", "cost", "significance", "motivation", "other")
 
 
-def blind(pdf, title):
-    """The paper without authors, running heads or acknowledgments, which can give away the decision."""
-    text = clean_pdf(pdf_text(pdf))
-    m = re.search(r"^\s*ABSTRACT\s*$", text, re.M | re.I)
-    text = f"# {title}\n\nAbstract\n{text[m.end():]}" if m else f"# {title}\n\n{text}"
+_EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
+_AFFIL_LINE_RE = re.compile(
+    r"^\s*(?:\d+\s+)?(?:University of|Institute of|Max Planck|ELLIS Institute|Department of|School of|"
+    r"Google|DeepMind|Meta AI|Microsoft Research|Sakana AI|ETH Zurich|MIT|Stanford|UC Berkeley|CMU)\b[^\n]*$\n?",
+    re.M | re.I,
+)
+
+
+def blind_text(text, title, log=print):
+    """Strip authors, emails, affiliations, venue lines, repo URLs, and acknowledgments from extracted paper text."""
+    ab = re.search(r"^\s*#*\s*ABSTRACT\b[:.]?\s*$", text, re.M | re.I)
+    if ab:
+        text = f"# {title}\n\nAbstract\n{text[ab.end():]}"
+    else:
+        intro = re.search(r"^\s*(?:1|I)\.?\s+Introduction\b", text, re.M | re.I)
+        text = f"# {title}\n\n{text[intro.start():]}" if intro else f"# {title}\n\n{text}"
     text = re.sub(r"^\s*(?:Anonymous authors?|Paper under double-blind review)\s*$\n?", "", text, flags=re.M | re.I)
-    return re.sub(r"^\s*(?:ACKNOWLEDGE?MENTS?|Acknowledge?ments?)\s*$.*?(?=^\s*(?:REFERENCES|References|REPRODUCIBILITY.*|ETHICS.*)\s*$)", "", text, flags=re.M | re.S)
+    text = re.sub(r"^\s*arXiv:\d{4}\.\d{4,5}(?:v\d+)?\s*\[[^\]]+\][^\n]*$\n?", "", text, flags=re.M | re.I)
+    text = re.sub(r"^\s*(?:Under review|Published|Accepted|To appear|Appearing|Presented|Preprint|Proceedings of)\b[^\n]*$\n?", "", text, flags=re.M | re.I)
+    text = re.sub(r"^\s*(?:ICLR|NeurIPS|ICML|AAAI|ACL|EMNLP|CVPR|ICCV|ECCV|COLM|AISTATS|UAI)\s+20\d{2}\b[^\n]*$\n?", "", text, flags=re.M | re.I)
+    # Strip standalone Correspondence headers and immediately following short contact/email lines.
+    text = re.sub(
+        r"^\s*[∗*†‡§]?\s*Correspondence\s*$\n(?:[ \t]*\n)*(?:[ \t]*[∗*†‡§]?[^\n]{0,120}$\n?){1,4}",
+        "", text, flags=re.M | re.I,
+    )
+    text = re.sub(r"^[^\n]*\bCorrespondence(?:\s+to)?\s*:[^\n]*$\n?", "", text, flags=re.M | re.I)
+    text = re.sub(r"^\s*[∗*†‡§]?\s*(?:Equal contribution|Work done (?:during|while))[^\n]*$\n?", "", text, flags=re.M | re.I)
+    # Strip standalone email / author-email footnote lines without touching metrics like pass@20.
+    text = re.sub(r"^\s*(?:[∗*†‡§\d]\s*)*[^\n]{0,60}[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}[^\n]{0,40}$\n?",
+                  lambda m: "" if len(m.group(0).strip()) <= 140 else m.group(0), text, flags=re.M)
+    # Strip front-matter affiliation footnote lines within the first 12,000 characters.
+    head, tail = text[:12000], text[12000:]
+    head = _AFFIL_LINE_RE.sub("", head)
+    text = head + tail
+    text = re.sub(r"https?://(?:www\.)?(?:github\.com|gitlab\.com|huggingface\.co)/[^\s)\]>]+", "[redacted-url]", text, flags=re.I)
+    text = re.sub(
+        r"^\s*(?:ACKNOWLEDGE?MENTS?|Acknowledge?ments?)\s*$.*?(?=^\s*(?:REFERENCES|References|REPRODUCIBILITY.*|ETHICS.*)\s*$)",
+        "", text, flags=re.M | re.S,
+    )
+    emails = _EMAIL_RE.findall(text)
+    if emails and log:
+        log(f"  warning: email still present after blinding: {', '.join(emails[:3])}")
+    return text
+
+
+def blind(pdf, title, log=print):
+    """The paper without authors, running heads or acknowledgments, which can give away the decision."""
+    return blind_text(clean_pdf(pdf_text(pdf)), title, log=log)
 
 
 def ranks(xs):
