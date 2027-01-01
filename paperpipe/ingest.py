@@ -66,7 +66,7 @@ def pdf_pages(path):
     if pages and not pages[-1].strip():
         pages.pop()
     ref = next((i + 1 for i in range(len(pages) - 1, -1, -1)
-                if re.search(r"^\s*(\d+\.?\s+)?(References|Bibliography)\s*$", pages[i], re.M | re.I)), None)
+                if re.search(r"^\s*(\d+\.?\s+)?(R\s?eferences|B\s?ibliography)\s*$", pages[i], re.M | re.I)), None)
     return len(pages), ref
 
 
@@ -80,17 +80,17 @@ def measure(path, pdf=None):
         m["tables"] = len(re.findall(r"\\begin\{(?:table|longtable)\*?\}", body))
         m["figures"] = len(re.findall(r"\\begin\{(?:figure|wrapfigure)\*?\}", body))
         m["equations"] = len(re.findall(r"\\begin\{(?:equation|align|gather)\*?\}", body))
-        m["cited_works"] = len({k.strip() for g in re.findall(r"\\cite\w*\*?(?:\[[^\]]*\])*\{([^}]+)\}", body)
+        m["cited_works"] = len({k.strip() for g in re.findall(r"\\(?:text|paren|auto|foot|full|super)?cite\w*\*?(?:\[[^\]]*\])*\{([^}]+)\}", body)
                                 for k in g.split(",")})
         caps = " ".join(re.findall(r"\\caption\{(.{0,600})", body, re.S))
     else:
-        m["tables"] = len(set(re.findall(r"^\s*Table\s+(\d+)\s*[:.|]", text, re.M)))
-        m["figures"] = len(set(re.findall(r"^\s*(?:Figure|Fig\.)\s+(\d+)\s*[:.|]", text, re.M)))
-        caps = " ".join(re.findall(r"^\s*Table\s+\d+\s*[:.|].{0,300}", text, re.M))
+        m["tables"] = len(set(re.findall(r"^\s*Table\s+(\d+)\s*(?:[:.|]|$)", text, re.M)))
+        m["figures"] = len(set(re.findall(r"^\s*(?:Figure|Fig\.)\s+(\d+)\s*(?:[:.|]|$)", text, re.M)))
+        caps = " ".join(re.findall(r"^\s*Table\s+\d+\s*(?:[:.|]|$).{0,300}", text, re.M))
     m["ablation_table"] = bool(re.search(r"ablat", caps, re.I))
     m["mentions_ablation"] = bool(re.search(r"ablat", text, re.I))
     m["error_bar_words"] = sorted({w.lower() for w in re.findall(
-        r"confidence interval|error bars?|standard (?:error|deviation)|Wilson|bootstrap|\\pm", text, re.I)})
+        r"confidence interval|error bars?|standard (?:error|deviation)|Wilson|bootstrap|\\pm|±", text, re.I)})
     m["seed_mentions"] = [s.strip().replace("\n", " ") for s in re.findall(r"[^.\n]{0,60}\bseeds?\b[^.\n]{0,60}", text)][:6]
     pdf = pdf or (path if path.suffix == ".pdf" else None)
     if pdf:
@@ -98,11 +98,14 @@ def measure(path, pdf=None):
     return m
 
 
+LIGATURES = str.maketrans({"ﬀ": "ff", "ﬁ": "fi", "ﬂ": "fl", "ﬃ": "ffi", "ﬄ": "ffl", "ﬅ": "st", "ﬆ": "st", "\u00ad": ""})
+
+
 def norm_text(s):
     """Loose form for quote matching: letters and digits only, LaTeX commands removed."""
     s = re.sub(r"\\(?:cite|ref|eqref|label)\w*\*?(?:\[[^\]]*\])*\{[^}]*\}", " ", s)
     s = re.sub(r"\\[A-Za-z]+\*?", " ", s)
-    s = s.replace("ﬁ", "fi").replace("ﬂ", "fl")
+    s = s.translate(LIGATURES)
     s = re.sub(r"(\w)-\s*\n\s*(\w)", r"\1\2", s)
     return re.sub(r"[^a-z0-9]+", "", s.lower())
 

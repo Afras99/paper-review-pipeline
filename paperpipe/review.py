@@ -5,6 +5,7 @@ from pathlib import Path
 
 from . import calibrate, checks, refs
 from .ingest import load, measure, norm_text, quote_found, shorten
+from .llm import atomic_write
 
 HERE = Path(__file__).parent
 SEV = ("fatal", "major", "minor")
@@ -32,21 +33,32 @@ def references(paper, bib, runner, base, look_up=refs.look_up_all, log=print):
         found = runner.json("1-refs", base, f"{block('reference_list', section)}\n\n{prompt('refs_extract')}", {
             "references": [{"key": str, "title": str, "author": str, "year": str}]})["references"] if section else []
     f = runner.dir / "lookup.json"
-    key = hashlib.sha256(json.dumps(found).encode()).hexdigest()
-    if f.exists() and json.loads(f.read_text())["key"] == key:
-        return json.loads(f.read_text())["data"]
+    key = hashlib.sha256(json.dumps(found, sort_keys=True).encode()).hexdigest()
+    if f.exists():
+        try:
+            saved = json.loads(f.read_text())
+            if isinstance(saved, dict) and saved.get("key") == key and isinstance(saved.get("data"), list):
+                return saved["data"]
+        except (ValueError, OSError):
+            pass
     data = look_up(found, log=log)
-    f.write_text(json.dumps({"key": key, "data": data}, indent=1, ensure_ascii=False))
+    atomic_write(f, json.dumps({"key": key, "data": data}, indent=1, ensure_ascii=False))
     return data
 
 
 def after(work, as_of):
     """True if a paper came out after the date the review is judged at. work: {year, url}."""
-    m = re.search(r"arxiv\.org/\S*?(\d\d)(\d\d)\.\d{4,5}", work["url"])
+    as_of = str(as_of or "")
+    ym = re.match(r"(\d{4})(?:-(\d{2}))?", as_of)
+    if not ym:
+        return False
+    cut_y, cut_m = int(ym.group(1)), int(ym.group(2) or 12)
+    url = str(work.get("url") or "")
+    m = re.search(r"(?:arxiv\.org/\S*?|arxiv:)(\d\d)(\d\d)\.\d{4,5}", url, re.I)
     if m and 1 <= int(m[2]) <= 12:
-        return (2000 + int(m[1]), int(m[2])) > (int(as_of[:4]), int(as_of[5:7]))
-    year = re.search(r"\d{4}", work["year"])
-    return bool(year) and int(year[0]) > int(as_of[:4])
+        return (2000 + int(m[1]), int(m[2])) > (cut_y, cut_m)
+    year = re.search(r"\d{4}", str(work.get("year") or ""))
+    return bool(year) and int(year[0]) > cut_y
 
 
 def settle(lookup, existence):
@@ -54,7 +66,11 @@ def settle(lookup, existence):
     out = {x["key"]: {"entry": f"{x['key']}: {x['title']}", "status": x["status"], "note": x["note"] or x["url"]} for x in lookup}
     for e in existence:
         words = refs.plain(e["entry"])
-        key = next((x["key"] for x in lookup if refs.plain(x["key"]) and refs.plain(x["key"]) in words or len(refs.plain(x["title"])) > 15 and refs.plain(x["title"]) in words), None)
+        tokens = set(words.split())
+        key = next((x["key"] for x in lookup if (
+            (refs.plain(x["key"]) and (refs.plain(x["key"]) == words or (len(refs.plain(x["key"])) >= 3 and refs.plain(x["key"]) in tokens)))
+            or (len(refs.plain(x["title"])) > 15 and refs.plain(x["title"]) in words)
+        )), None)
         if key:
             out[key].update(status=e["status"], note=e["note"])
         elif e["status"] != "ok":
@@ -68,7 +84,9 @@ def settle(lookup, existence):
 def block(tag, body):
     if not isinstance(body, str):
         body = json.dumps(body, indent=1, ensure_ascii=False)
-    return f"<{tag}>\n{body}\n</{tag}>"
+    # Neutralize embedded closing tags so untrusted paper text cannot break out of its block.
+    safe = re.sub(rf"</\s*{re.escape(tag)}\s*>", f"</{tag}_in_text>", body, flags=re.I)
+    return f"<{tag}>\n{safe}\n</{tag}>"
 
 
 def load_venue(name):
@@ -88,9 +106,9 @@ def apply_verdicts(findings, verdicts, paper_norm):
         f = dict(f)
         if v:
             f["check"] = v["reason"]
-            if v.get("corrected_quote"):
+            if v.get("corrected_quote") and v["corrected_quote"].strip():
                 f["quote"] = v["corrected_quote"]
-            if v.get("corrected_text"):
+            if v.get("corrected_text") and v["corrected_text"].strip():
                 f["text"] = v["corrected_text"]
             if v["verdict"] == "drop":
                 dropped.append({**f, "why_dropped": v["reason"]})
@@ -110,12 +128,23 @@ def apply_verdicts(findings, verdicts, paper_norm):
 
 def combine_scores(samples, findings):
     keys = ("rigor", "novelty", "clarity_impact", "confidence_1to5")
-    out = {k: statistics.median(s[k] for s in samples) for k in keys}
-    out = {k: min(5 if k == "confidence_1to5" else 10, max(1, v)) for k, v in out.items()}
-    if any(f["severity"] == "fatal" for f in findings):
-        out["rigor"] = min(out["rigor"], 4)
-    avgs = [statistics.mean(s[k] for k in keys[:3]) for s in samples]
+    has_fatal = any(f["severity"] == "fatal" for f in findings)
+    clamped = []
+    for s in samples:
+        c = {k: min(5 if k == "confidence_1to5" else 10, max(1, s[k])) for k in keys}
+        if has_fatal:
+            c["rigor"] = min(c["rigor"], 4)
+        clamped.append(c)
+    out = {k: statistics.median(c[k] for c in clamped) for k in keys}
+    avgs = [statistics.mean(c[k] for k in keys[:3]) for c in clamped]
     return out, round(statistics.mean(out[k] for k in keys[:3]), 1), [round(min(avgs), 1), round(max(avgs), 1)]
+
+
+def recommend(samples):
+    """Majority recommendation; ties break conservatively to reject."""
+    acc = sum(s["recommendation"] == "accept" for s in samples)
+    rej = len(samples) - acc
+    return ("accept" if acc > rej else "reject"), {"accept": acc, "reject": rej}
 
 
 def readiness(findings, moderator, problems, references, support=()):
@@ -169,7 +198,7 @@ def review(paper_path, runner, venue, pdf=None, evidence=None, previous=None, sc
         ask = f"{ctx}\n\n{p['role']}\n{p['job']}{lessons(name)}\n\n{prompt('finding')}"
         if name == "experimentalist":
             shape["design_check"] = [{"item": str, "status": ("ok", "problem", "not_applicable"), "note": str}]
-            shape["reproduce"] = {"hardware": str, "time_and_cost": str, "software_and_data": str, "missing": [], "smallest_check": str,
+            shape["reproduce"] = {"hardware": str, "time_and_cost": str, "software_and_data": str, "missing": [str], "smallest_check": str,
                                   "verdict": ("easy", "possible with effort", "not possible from the paper")}
             ask += "\n" + prompt("design") + "\n" + prompt("reproduce")
         return runner.json(f"2-{name}", base, ask, shape)
@@ -194,14 +223,14 @@ def review(paper_path, runner, venue, pdf=None, evidence=None, previous=None, sc
     similar = raw["prior"].pop("prior")
     if as_of:
         similar = [x for x in similar if not after(x, as_of)]
-        raw["prior"]["findings"] = [f for f in raw["prior"]["findings"] if not any(after({"url": u, "year": ""}, as_of) for u in re.findall(r"\S*arxiv\.org/\S+", f["text"] + " " + f["fix"]))]
+        raw["prior"]["findings"] = [f for f in raw["prior"]["findings"] if not any(after({"url": u, "year": ""}, as_of) for u in re.findall(r"\S*arxiv\.org/\S+|arxiv:\d{4}\.\d{4,5}", f["text"] + " " + f["fix"], re.I))]
     design, reproduce = raw["experimentalist"].pop("design_check"), raw["experimentalist"].pop("reproduce")
     for c in cited["support"]:
         c["claim_found"] = quote_found(c["claim"], paper_norm)
 
     log("2. merge, then try to refute each finding")
     merged = runner.json("3-merge", base, f"{block('reviewer_findings', raw)}\n\n{prompt('merge')}", {
-        "findings": [{"id": str, **FINDING, "sources": []}], "strengths": [STRENGTH]})
+        "findings": [{"id": str, **FINDING, "sources": [str]}], "strengths": [STRENGTH]})
     for f in merged["findings"]:
         f["quote_found"] = quote_found(f["quote"], paper_norm)
         if set(f["sources"]) == {"reader"} and f["severity"] == "fatal":
@@ -213,12 +242,19 @@ def review(paper_path, runner, venue, pdf=None, evidence=None, previous=None, sc
 
     log(f"3. {score_runs} separate scores, then the chair")
     science = [f for f in kept if set(f["sources"]) != {"reader"}]
-    q = (f"{ctx}\n\n{block('verified_findings', science)}\n\n{block('reading_problems', [f for f in kept if f not in science])}\n\n"
-         f"{block('strengths', strengths)}\n\n{prompt('score')}{lessons('score')}")
+    score_prompt = prompt("score") + lessons("score")
+    q_grounded = (f"{ctx}\n\n{block('verified_findings', science)}\n\n{block('reading_problems', [f for f in kept if f not in science])}\n\n"
+                  f"{block('strengths', strengths)}\n\n{score_prompt}")
+    q_direct = (f"{ctx}\n\n{score_prompt}\n\nYou are an independent referee reading the paper directly without seeing other reviewers' findings. "
+                "Weigh strengths and weaknesses on your own against this venue's bar.")
     shape = {"recommendation": ("accept", "reject"), "rigor": float, "novelty": float, "clarity_impact": float, "confidence_1to5": float, "why": str}
 
     def score(i):
-        return runner.json(f"5-score-{i + 1}", base, f"{q}\n\nYou are referee {i + 1}.", shape)
+        # Hybrid scoring (MARF-style): when 3+ referees run, referee 1 scores directly from the manuscript
+        # to reduce negative anchoring, while the remaining referees score with the verified audit list.
+        if score_runs >= 3 and i == 0:
+            return runner.json("5-score-1", base, f"{q_direct}\n\nYou are referee 1.", shape)
+        return runner.json(f"5-score-{i + 1}", base, f"{q_grounded}\n\nYou are referee {i + 1}.", shape)
 
     def chair():
         return runner.json("6-chair", base, f"{ctx}\n\n{block('verified_findings', kept)}\n\n{prompt('chair')}", {
@@ -226,20 +262,22 @@ def review(paper_path, runner, venue, pdf=None, evidence=None, previous=None, sc
             "claims": [{"claim": str, "support": ("strong", "partial", "none")}], "missing_experiment": str,
             "format_audit": {"ablation_table": str, "teaser_figure": str, "error_bars": str, "verdict_vs_norms": str},
             "venue_fit": {"verdict": ("good", "partial", "poor"), "reasoning": str},
-            "what_would_move_to_accept": [{"change": str, "effort": str, "fixes": []}]})
+            "what_would_move_to_accept": [{"change": str, "effort": str, "fixes": [str]}]})
 
     with ThreadPoolExecutor(workers) as ex:
         end = ex.submit(chair)
         samples = list(ex.map(score, range(score_runs)))
         end = end.result()
     scores, avg, spread = combine_scores(samples, kept)
+    rec, votes = recommend(samples)
+    perspectives = ["independent" if (score_runs >= 3 and i == 0) else "audit-grounded" for i in range(score_runs)]
 
     recheck = None
     if previous:
         log("4. check the earlier review's points")
         old = {k: previous[k] for k in ("weaknesses", "missing_experiment", "blocking") if k in previous} or previous
         recheck = runner.json("7-recheck", base, f"{ctx}\n\n{block('earlier_review', old)}\n\n{block('new_findings', kept)}\n\n{prompt('recheck')}", {
-            "earlier": [{"weakness": str, "status": ("fixed", "partly", "open"), "quote": str, "left": str, "matches": []}], "new": []})
+            "earlier": [{"weakness": str, "status": ("fixed", "partly", "open"), "quote": str, "left": str, "matches": [str]}], "new": [str]})
         for e in recheck["earlier"]:
             if e["status"] == "fixed" and not quote_found(e["quote"], paper_norm):
                 e["status"], e["left"] = "open", "marked fixed, but the quote given as proof is not in the paper"
@@ -247,7 +285,7 @@ def review(paper_path, runner, venue, pdf=None, evidence=None, previous=None, sc
     prob, note = calibrate.probability(avg, venue["name"])
     return {
         "title": end["title"], "paper_type": end["paper_type"], "venue": venue["name"],
-        "source": {"file": Path(paper_path).name, "sha256": hashlib.sha256(paper.encode()).hexdigest()[:16]},
+        "source": {"file": Path(paper_path).name, "sha256": hashlib.sha256(full.encode()).hexdigest()[:16]},
         "blocking": readiness(kept, moderator, problems, refs_out, cited["support"]),
         "summary": end["summary"], "central_claim": end["central_claim"], "claims": end["claims"],
         "strengths": [s["text"] for s in strengths],
@@ -255,9 +293,10 @@ def review(paper_path, runner, venue, pdf=None, evidence=None, previous=None, sc
         "missing_experiment": end["missing_experiment"],
         "design_check": design, "arxiv_screen": moderator, "program_checks": problems, "references": refs_out,
         "citation_support": cited["support"], "similar_work": similar, "reproduce": reproduce,
-        "format_audit": {**end["format_audit"], "measured": counts},
+        "format_audit": {**end["format_audit"], "measured": counts, "norm_notes": checks.norm_notes(counts, venue)},
         "venue_fit": end["venue_fit"],
-        "scores": scores, "avg_score": avg, "score_spread": spread, "recommendation": statistics.mode(s["recommendation"] for s in samples), "score_reasons": [s["why"] for s in samples],
+        "scores": scores, "avg_score": avg, "score_spread": spread, "recommendation": rec, "score_votes": votes,
+        "score_perspectives": perspectives, "score_reasons": [s["why"] for s in samples],
         "accept_probability_pct": prob, "calibration_note": note,
         "what_would_move_to_accept": end["what_would_move_to_accept"],
         "recheck": recheck, "dropped_findings": dropped,
@@ -269,12 +308,15 @@ def to_markdown(r):
     s, a = r["scores"], r["arxiv_screen"]
     serious = [f for f in r["weaknesses"] if f["severity"] != "minor"]
     minor = [f for f in r["weaknesses"] if f["severity"] == "minor"]
+    n_ref = len(r.get("score_reasons") or []) or 3
     L = [f"# {r['title']}", "",
          f"**{'Not ready' if r['blocking'] else 'Nothing blocking found'}** for {r['venue']}. "
          f"Score {r['avg_score']}/10 (rigor {s['rigor']:g}, novelty {s['novelty']:g}, clarity {s['clarity_impact']:g}; "
-         f"three referees ranged {r['score_spread'][0]} to {r['score_spread'][1]}). They lean {r['recommendation']}. arXiv screen: {a['verdict']}."]
+         f"{n_ref} referees ranged {r['score_spread'][0]} to {r['score_spread'][1]}). They lean {r['recommendation']}. arXiv screen: {a['verdict']}."]
     if r["accept_probability_pct"] is not None:
         L.append(f"Accept probability {r['accept_probability_pct']}%. {r['calibration_note']}")
+    if r.get("summary"):
+        L += ["", "## Summary", r["summary"]]
     L += ["", "## Do these, in this order"]
     for i, c in enumerate(r["what_would_move_to_accept"], 1):
         L.append(f"{i}. {c['change']} *({c['effort']}; {', '.join(c['fixes']) or 'general'})*")
@@ -299,6 +341,16 @@ def to_markdown(r):
     L += ["## What it takes to reproduce", f"**{p['verdict'].capitalize()}.**", f"- Hardware: {p['hardware']}", f"- Time and cost: {p['time_and_cost']}",
           f"- Software and data: {p['software_and_data']}", f"- Not given in the paper: {'; '.join(p['missing']) or 'nothing found'}",
           f"- Cheapest useful check: {p['smallest_check']}", ""]
+    vf, fa = r.get("venue_fit"), r.get("format_audit")
+    if vf or fa:
+        L += ["## Venue fit and format audit"]
+        if vf:
+            L.append(f"- Venue fit: **{vf['verdict']}**. {vf['reasoning']}")
+        if fa:
+            L.append(f"- Format audit: ablation table {fa['ablation_table']}, teaser figure {fa['teaser_figure']}, error bars {fa['error_bars']}. {fa['verdict_vs_norms']}")
+            if fa.get("norm_notes"):
+                L.append("- Compared with venue norms: " + "; ".join(fa["norm_notes"]))
+        L.append("")
     L += ["## arXiv screen", f"What a moderator would take from the abstract: {a['takeaway']}", ""]
     L += [f"- {x['rule'].replace('_', ' ')}: **{x['verdict']}**. {x['why']}" for x in a["rules"] if x["verdict"] != "pass"]
     L += [f"- First fix: {a['first_fix']}"]

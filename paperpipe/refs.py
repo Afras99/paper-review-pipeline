@@ -1,8 +1,8 @@
 """Look up every reference in Crossref, OpenAlex and arXiv. No model is needed for this part."""
-import difflib, json, re, time, unicodedata, urllib.parse, urllib.request
+import difflib, json, re, time, unicodedata, urllib.error, urllib.parse, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
-UA = {"User-Agent": "paperpipe-reference-check"}
+UA = {"User-Agent": "paperpipe-reference-check/1.0 (mailto:paperpipe@users.noreply.github.com)"}
 
 
 def plain(s):
@@ -33,8 +33,23 @@ def parse_bib(bib, cited=None):
             return " ".join(g.group(1).strip('{}"').split()) if g else ""
         first = field("author").split(" and ")[0]
         family = first.split(",")[0] if "," in first else (first.split() or [""])[-1]
-        out.append({"key": key, "title": field("title"), "author": plain(family), "year": field("year")[:4]})
+        entry = {"key": key, "title": field("title"), "author": plain(family), "year": field("year")[:4]}
+        doi = _clean_doi(field("doi"))
+        if doi:
+            entry["doi"] = doi
+        eprint = field("eprint") or field("url")
+        aid = re.search(r"(\d{4}\.\d{4,5})(?:v\d+)?", eprint)
+        if aid and ("arxiv" in eprint.lower() or field("eprint")):
+            entry["arxiv"] = aid.group(1)
+        out.append(entry)
     return out
+
+
+def _clean_doi(doi):
+    s = (doi or "").strip()
+    s = re.sub(r"^https?://(?:dx\.)?doi\.org/", "", s, flags=re.I)
+    s = re.sub(r"^doi:\s*", "", s, flags=re.I)
+    return s.strip()
 
 
 def reference_section(text):
@@ -68,11 +83,34 @@ def openalex(title, author):
                "year": x.get("publication_year"), "url": x.get("doi") or x.get("id")}
 
 
+def _parse_arxiv_xml(xml):
+    for e in re.findall(r"<entry>(.*?)</entry>", xml, re.S):
+        t = re.search(r"<title>(.*?)</title>", e, re.S)
+        p = re.search(r"<published>(\d{4})", e)
+        i = re.search(r"<id>(.*?)</id>", e, re.S)
+        if not t or not i:
+            continue
+        yield {"title": " ".join(t.group(1).split()), "authors": re.findall(r"<name>(.*?)</name>", e),
+               "year": int(p.group(1)) if p else None, "url": i.group(1).strip()}
+
+
 def arxiv(title, author):
     q = urllib.parse.urlencode({"search_query": f'ti:"{plain(title)}"', "max_results": 3})
-    for e in re.findall(r"<entry>(.*?)</entry>", fetch(f"https://export.arxiv.org/api/query?{q}"), re.S):
-        yield {"title": " ".join(re.search(r"<title>(.*?)</title>", e, re.S).group(1).split()), "authors": re.findall(r"<name>(.*?)</name>", e),
-               "year": int(re.search(r"<published>(\d{4})", e).group(1)), "url": re.search(r"<id>(.*?)</id>", e).group(1)}
+    yield from _parse_arxiv_xml(fetch(f"https://export.arxiv.org/api/query?{q}"))
+
+
+def arxiv_by_id(aid):
+    q = urllib.parse.urlencode({"id_list": aid})
+    yield from _parse_arxiv_xml(fetch(f"https://export.arxiv.org/api/query?{q}"))
+
+
+def crossref_by_doi(doi):
+    clean = _clean_doi(doi)
+    if not clean:
+        return
+    x = json.loads(fetch(f"https://api.crossref.org/works/{urllib.parse.quote(clean, safe='')}"))["message"]
+    yield {"title": (x.get("title") or [""])[0], "authors": [a.get("family", "") for a in x.get("author", [])],
+           "year": ((x.get("issued") or {}).get("date-parts") or [[None]])[0][0], "url": f"https://doi.org/{x.get('DOI', clean)}"}
 
 
 def judge(ref, hits):
@@ -96,16 +134,37 @@ def look_up(ref, sources=(crossref, openalex, arxiv), pause=3):
     if not plain(ref["title"]):
         return {**ref, "status": "not_checked", "url": "", "note": "no title could be read"}
     best, failed = None, 0
+    if sources == (crossref, openalex, arxiv):
+        direct = []
+        if ref.get("doi"):
+            direct.append(lambda _t, _a, d=ref["doi"]: crossref_by_doi(d))
+        if ref.get("arxiv"):
+            direct.append(lambda _t, _a, aid=ref["arxiv"]: arxiv_by_id(aid))
+        order = (crossref, arxiv, openalex) if (ref.get("arxiv") or not ref.get("doi")) else sources
+        sources = tuple(direct) + order
     for src in sources:
+        src_failed = False
         for again in (True, False):
             try:
                 hit = judge(ref, list(src(ref["title"], ref["author"])))
                 break
+            except urllib.error.HTTPError as e:
+                hit = None
+                if e.code == 404:
+                    # 404 means no match for this identifier/endpoint; continue searching.
+                    break
+                if e.code == 429:
+                    src_failed = True
+                    break
+                if again:
+                    time.sleep(pause)
             except Exception:
                 hit = None
                 if again:
                     time.sleep(pause)
         else:
+            src_failed = True
+        if src_failed:
             failed += 1
             continue
         if hit and hit["status"] == "ok":

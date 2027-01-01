@@ -1,0 +1,7 @@
+{
+ "name": "NeurIPS main track",
+ "bar": "A significant, original, and technically sound machine learning contribution with clear empirical or theoretical support and honest discussion of limitations.",
+ "page_limit": "check the current call for papers",
+ "norms": {},
+ "norms_source": "No measured norms yet. Run `python3 -m paperpipe norms folder/` on accepted PDFs to measure."
+}
