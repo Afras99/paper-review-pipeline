@@ -93,9 +93,11 @@ def atomic_write(path, text):
 
 _LIMIT_RE = re.compile(
     r"rate[\s_-]?limit|too many requests|usage limit|spending limit|monthly limit|"
-    r"daily limit|hourly limit|plan limit|session limit|limit reached|"
+    r"daily limit|hourly limit|plan limit|session limit|weekly limit|limit reached|"
+    r"hit your (?:(?:daily|weekly|monthly|hourly|usage|plan|session|rate|spending|5-hour)\s+)?limit\b|"
     r"out of (?:extra )?usage|quota exceeded|insufficient_quota|resource_exhausted|"
-    r"overloaded_error|resets\s+(?:at|in)\b",
+    r"overloaded_error|"
+    r"resets\s+(?:(?:at|in)\s+\d|\d{1,2}(?::\d{2})?\s*(?:am|pm)\b|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+\d{1,2}\b)",
     re.I,
 )
 
@@ -138,7 +140,7 @@ class ClaudeCLI:
     def __call__(self, stage, system, prompt, web=False):
         tools = "WebSearch,WebFetch" if web else ""
         cmd = ["claude", "-p", "--output-format", "json", "--model", self.light.get(stage, self.model),
-               "--no-session-persistence", "--system-prompt", system, "--tools", tools]
+               "--no-session-persistence", "--strict-mcp-config", "--system-prompt", system, "--tools", tools]
         if web:
             cmd += ["--allowedTools", tools]
             if self.block:
@@ -326,6 +328,21 @@ class Manual:
         waiting = ", ".join(self.pending())
         raise LLMError(f"answer needed: read {stage}.prompt.txt in {self.dir}, save the reply as {ans.name}, run again (awaiting: {waiting})")
 
+    def reject(self, stage, system, base_prompt, retry_prompt, reason):
+        base_hash = hashlib.sha256(f"{system}\n\n{base_prompt}".encode("utf-8")).hexdigest()[:16]
+        prompt_file = self.dir / f"{stage}.prompt.txt"
+        hash_file = self.dir / f"{stage}.prompt.sha256"
+        ans = self.dir / f"{stage}.answer.txt"
+        stale = self.dir / f"{stage}.answer.stale.txt"
+        if ans.exists():
+            os.replace(ans, stale)
+        atomic_write(prompt_file, f"{system}\n\n{retry_prompt}")
+        atomic_write(hash_file, base_hash)
+        raise LLMError(
+            f"{stage}: rejected ({reason}); moved bad reply to {stale.name}. "
+            f"Read {prompt_file.name}, save a fixed {ans.name}, and run again"
+        )
+
 
 class Runner:
     """Runs a stage, validates its JSON, retries with the errors, saves telemetry, and caches by stage name."""
@@ -392,4 +409,6 @@ class Runner:
                                  "last_error": errs[0], "prompt_chars": len(system) + len(ask), "reply_chars": len(text)})
             self.log(f"  {stage}: bad reply ({errs[0]}), asking again")
             ask = prompt + "\n\nYour last reply was rejected: " + "; ".join(errs[:8]) + ". Send the whole JSON object again."
+            if hasattr(self.backend, "reject"):
+                self.backend.reject(stage, system, prompt, ask, errs[0])
         raise LLMError(f"{stage}: no valid reply after {tries} tries: {errs[:3]}")

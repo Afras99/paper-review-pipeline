@@ -1,6 +1,6 @@
 Return:
 {"findings": [{
-   "title": "under 12 words",
+   "title": "under 12 words; never claim more than the quoted evidence establishes",
    "text": "the problem and why it matters, with the numbers behind it, under 70 words",
    "quote": "exact words from the paper that show it, or the sentence where the missing thing belongs",
    "where": "section, equation, table or figure",
@@ -15,3 +15,4 @@ Severity:
 - major: a careful referee would lower the score for it.
 - minor: worth fixing, would not change a decision.
 If the authors already admit a problem, say so. Admitting it does not remove it.
+You cannot see figures, only captions and text. Any finding that depends on a figure must state that the figure itself was not seen.

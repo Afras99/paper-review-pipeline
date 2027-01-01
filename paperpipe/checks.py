@@ -20,13 +20,13 @@ def bib_keys(bib):
     return set(re.findall(r"@(?!comment|string|preamble)\w+\s*\{\s*([^,\s]+)\s*,", bib, re.I))
 
 
-def abstract_of(text):
+def _extract_abstract(text):
     m = re.search(r"\\begin\{abstract\}(.*?)\\end\{abstract\}", text, re.S)
     if m:
-        return " ".join(m.group(1).split())
+        return " ".join(m.group(1).split()), True
     start = re.search(r"^#*\s*Abstract(?:\s*[:.]\s*|\s*$)", text, re.M | re.I)
     if not start:
-        return ""
+        return "", False
     rest = text[start.end():start.end() + 6000]
     end = re.search(
         r"^(?:#*\s*(?:(?:1|I)\.?\s+)?(?i:Introduction|I\s?ntroduction|Background|Motivation)\b[^\n]{0,60}$"
@@ -37,8 +37,19 @@ def abstract_of(text):
         rest, re.M,
     )
     if not end:
-        return ""
-    return " ".join(rest[:end.start()].split())
+        return "", False
+    raw_ab = rest[:end.start()].strip()
+    long_paras = [p for p in re.split(r"\n\s*\n", raw_ab) if len(p.strip()) > 60]
+    unclear = (
+        bool(re.search(r"arXiv:\d{4}\.\d{4,5}", raw_ab, re.I))
+        or bool(re.match(r"^[a-z]", raw_ab))
+        or len(long_paras) > 1
+    )
+    return " ".join(raw_ab.split()), not unclear
+
+
+def abstract_of(text):
+    return _extract_abstract(text)[0]
 
 
 def headings(text):
@@ -77,12 +88,15 @@ def run(path):
     def add(check, level, detail):
         out.append({"check": check, "level": level, "detail": detail})
 
-    ab = abstract_of(text)
+    ab, exact = _extract_abstract(text)
     if not ab:
         add("abstract", "look", "no abstract found by the program")
     else:
         if len(ab) > 1920:
-            add("abstract length", "must fix", f"{len(ab)} characters; arXiv rejects more than 1,920")
+            if exact:
+                add("abstract length", "must fix", f"{len(ab)} characters; arXiv rejects more than 1,920")
+            else:
+                add("abstract length", "look", f"{len(ab)} characters (abstract boundary unclear in extracted text; check real length against arXiv's 1,920-character limit)")
         n = len(re.findall(r"(?<![\w.-])\d[\d,.]*%?", re.sub(r"\\(?:text|paren|auto|foot|full|super)?cite\w*\*?(?:\[[^\]]*\])*\{[^}]*\}", "", ab)))
         if n > 8:
             add("abstract is dense", "look", f"{n} numbers in the abstract; this tool's own limit is 8")
