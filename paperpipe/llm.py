@@ -94,9 +94,10 @@ def atomic_write(path, text):
 _LIMIT_RE = re.compile(
     r"rate[\s_-]?limit|too many requests|usage limit|spending limit|monthly limit|"
     r"daily limit|hourly limit|plan limit|session limit|weekly limit|limit reached|"
-    r"hit your (?:[\w-]+\s+){0,3}limit|"
+    r"hit your (?:(?:daily|weekly|monthly|hourly|usage|plan|session|rate|spending|5-hour)\s+)?limit\b|"
     r"out of (?:extra )?usage|quota exceeded|insufficient_quota|resource_exhausted|"
-    r"overloaded_error|resets\s+(?:at|in|\d|[A-Z][a-z]{2}\b)",
+    r"overloaded_error|"
+    r"resets\s+(?:(?:at|in)\s+\d|\d{1,2}(?::\d{2})?\s*(?:am|pm)\b|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+\d{1,2}\b)",
     re.I,
 )
 

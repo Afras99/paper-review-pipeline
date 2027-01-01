@@ -622,11 +622,17 @@ class TestStep2Upgrades(unittest.TestCase):
             with self.assertRaises(LimitError):
                 GeminiAPI(api_key="k")("2-auditor", "sys", "p")
 
-        ctx_proc = subprocess.CompletedProcess([], 0, json.dumps({"is_error": True, "result": "Input exceeds the context limit"}), "")
-        with patch("subprocess.run", return_value=ctx_proc):
-            with self.assertRaises(LLMError) as ctx:
-                ClaudeCLI()("2-auditor", "sys", "p")
-            self.assertNotIsInstance(ctx.exception, LimitError)
+        for msg in (
+            "Input exceeds the context limit",
+            "You hit your context limit",
+            "resets the session",
+            "Connection resets the stream",
+        ):
+            ctx_proc = subprocess.CompletedProcess([], 0, json.dumps({"is_error": True, "result": msg}), "")
+            with patch("subprocess.run", return_value=ctx_proc):
+                with self.assertRaises(LLMError, msg=msg) as ctx:
+                    ClaudeCLI()("2-auditor", "sys", "p")
+                self.assertNotIsInstance(ctx.exception, LimitError, msg=msg)
 
         for msg in (
             "Usage limit reached, resets at 5pm",
@@ -671,24 +677,29 @@ class TestStep2Upgrades(unittest.TestCase):
             "1 University of Example  2 Example Labs\n"
             "jane.doe@example.edu\n"
             "arXiv:2602.16805v1 [cs.AI] 18 Feb 2026\n"
-            "ABSTRACT\n"
-            "We study coding benchmarks and improve pass@20 from 10% to 20%.\n"
-            "Code at https://github.com/janedoe/awesome-paper and https://anonymous.4open.science/r/demo.\n"
+            "Abstract— We study coding benchmarks and improve pass@20 from 10% to 20%.\n"
+            "Code at https://github.com/YonatanGideoni/\ncode_evo_simple_baselines.\n"
+            "Demo at https://anonymous.4open.science/r/demo.\n"
             "ICLR 2026 Workshop on AI with Recursive Self-Improvement (RSI 2026)\n"
-            "1 University of Oxford\n"
+            "1 University of Oxford 2 Sakana AI and ITU Copenhagen.\n"
             "Correspondence to: Jane Doe <jane.doe@example.edu>.\n"
+            "Work partially done during an internship at Sakana AI. Code remains useful.\n"
             "Correspondence\n"
+            "to:\n"
             "john.smith@example.org\n"
+            "Normal sentence immediately after correspondence must stay.\n"
             "In prose we accidentally kept inline@example.com inside a long paragraph " + ("word " * 30) + "\n"
             "1. Introduction\n"
             "Body text here.\n"
-            "Acknowledgments\n"
+            "Acknowledgements\n"
             "Thanks to Alice.\n"
+            "Hu, S., Lu, C., and Clune, J. Automated design of agentic systems. arXiv preprint arXiv:2408.08435, 2024.\n"
             "References\n"
             "Some ref.\n"
         )
         warns = []
         out = bench.blind_text(raw, "Blinded Title", log=warns.append)
+        self.assertIn("We study coding benchmarks and improve pass@20", out)
         self.assertNotIn("Jane Doe", out)
         self.assertNotIn("John Smith", out)
         self.assertNotIn("jane.doe@example.edu", out)
@@ -696,12 +707,54 @@ class TestStep2Upgrades(unittest.TestCase):
         self.assertNotIn("University of Oxford", out)
         self.assertNotIn("ICLR 2026 Workshop", out)
         self.assertNotIn("arXiv:2602.16805v1", out)
-        self.assertNotIn("github.com/janedoe", out)
+        self.assertNotIn("github.com/YonatanGideoni", out)
+        self.assertNotIn("code_evo_simple_baselines", out)
+        self.assertNotIn("Work partially done during an internship at Sakana AI", out)
+        self.assertIn("Code remains useful.", out)
+        self.assertIn("Normal sentence immediately after correspondence must stay.", out)
         self.assertIn("anonymous.4open.science/r/demo", out)
         self.assertIn("[redacted-url]", out)
         self.assertIn("pass@20", out)
         self.assertNotIn("Thanks to Alice", out)
+        self.assertIn("Hu, S., Lu, C., and Clune, J. Automated design of agentic systems.", out)
         self.assertTrue(any("inline@example.com" in w for w in warns), warns)
+
+    def test_bench_blind_preserves_body_and_references(self):
+        body_keep = [
+            "accepted ones, rejection sampling mitigates this failure mode and yields more consistent gains.",
+            "ICLR 2024 showed that scaling laws continue to hold.",
+            "Google trained a large baseline model on public corpora.",
+            "MIT researchers found a simpler estimator works better.",
+            "Presented in Table 1, our method improves accuracy by 4 points.",
+            "Correspondence between reward and accuracy is strong.",
+            "We evaluate under realistic compute budgets.",
+        ]
+        ref_keep = [
+            "Proceedings of the twenty-first international conference on machine learning, 2004.",
+            "preprint arXiv:2310.13639, 2023.",
+            "preprint arXiv:2511.02864, 2025.",
+            "Sharma, A. Openevolve, 2025. URL https://github.com/codelion/openevolve.",
+            "Published as a conference paper at ICLR 2024.",
+        ]
+        raw = (
+            "Paper Title\n"
+            "Alice Example 1\n"
+            "Abstract\n"
+            "Short summary sentence.\n"
+            "Published as a conference paper at ICLR 2026\n"
+            "1. Introduction\n"
+            + "\n".join(body_keep)
+            + "\n\nReferences\n"
+            + "\n".join(ref_keep)
+            + "\n"
+        )
+        out = bench.blind_text(raw, "Blinded Title", log=None)
+        self.assertNotIn("Alice Example", out)
+        self.assertNotIn("Published as a conference paper at ICLR 2026", out)
+        for line in body_keep:
+            self.assertIn(line, out)
+        for line in ref_keep:
+            self.assertIn(line, out)
 
     def test_checks_unclear_abstract_is_look_not_must_fix(self):
         with tempfile.TemporaryDirectory() as d:

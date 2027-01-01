@@ -16,47 +16,96 @@ KINDS = ("novelty", "baselines", "breadth of experiments", "ablation", "statisti
 
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 _AFFIL_LINE_RE = re.compile(
-    r"^\s*(?:\d+\s+)?(?:University of|Institute of|Max Planck|ELLIS Institute|Department of|School of|"
-    r"Google|DeepMind|Meta AI|Microsoft Research|Sakana AI|ETH Zurich|MIT|Stanford|UC Berkeley|CMU)\b[^\n]*$\n?",
-    re.M | re.I,
+    r"(?:^\s*\d+\s*\n+)?^\s*(?:\d+\s+(?:University of|Institute of|Max Planck|ELLIS Institute|Department of|School of|"
+    r"Google|DeepMind|Meta AI|Microsoft Research|Sakana AI|ETH Zurich|MIT|Stanford|UC Berkeley|CMU)\b[^\n]*$\n?"
+    r"|(?:University of|Institute of|Max Planck|ELLIS Institute|Department of|School of)\b[^\n]{0,120}\s+\d+\s+[A-Z][^\n]{0,80}$\n?)",
+    re.M,
+)
+_CORR_FOLLOW_RE = re.compile(
+    r"^(?:[ \t]*|[ \t]*\d+[ \t]*|[ \t]*(?:to:?|and|or|,|;|∗|\*)[ \t]*|[^\n]*"
+    + _EMAIL_RE.pattern
+    + r"[^\n]*)$",
+    re.I,
 )
 
 
+def _strip_standalone_correspondence(text):
+    lines = text.splitlines(keepends=True)
+    out = []
+    i = 0
+    while i < len(lines):
+        if re.match(r"^\s*[∗*†‡§]?\s*Correspondence\s*$", lines[i]):
+            i += 1
+            while i < len(lines) and _CORR_FOLLOW_RE.match(lines[i].rstrip("\r\n")):
+                i += 1
+            continue
+        out.append(lines[i])
+        i += 1
+    return "".join(out)
+
+
 def blind_text(text, title, log=print):
-    """Strip authors, emails, affiliations, venue lines, repo URLs, and acknowledgments from extracted paper text."""
-    ab = re.search(r"^\s*#*\s*ABSTRACT\b[:.]?\s*$", text, re.M | re.I)
+    """Strip authors, emails, affiliations, venue lines, repo URLs, and acknowledgments without touching body prose or references."""
+    # Support both standalone ("Abstract\n...") and inline ("Abstract— ...") headings.
+    ab = re.search(r"^\s*#*\s*Abstract(?:\s*(?:—|--|–|:|\.)\s*|\s*$)", text, re.M | re.I)
     if ab:
         text = f"# {title}\n\nAbstract\n{text[ab.end():]}"
     else:
         intro = re.search(r"^\s*(?:1|I)\.?\s+Introduction\b", text, re.M | re.I)
         text = f"# {title}\n\n{text[intro.start():]}" if intro else f"# {title}\n\n{text}"
-    text = re.sub(r"^\s*(?:Anonymous authors?|Paper under double-blind review)\s*$\n?", "", text, flags=re.M | re.I)
-    text = re.sub(r"^\s*arXiv:\d{4}\.\d{4,5}(?:v\d+)?\s*\[[^\]]+\][^\n]*$\n?", "", text, flags=re.M | re.I)
-    text = re.sub(r"^\s*(?:Under review|Published|Accepted|To appear|Appearing|Presented|Preprint|Proceedings of)\b[^\n]*$\n?", "", text, flags=re.M | re.I)
-    text = re.sub(r"^\s*(?:ICLR|NeurIPS|ICML|AAAI|ACL|EMNLP|CVPR|ICCV|ECCV|COLM|AISTATS|UAI)\s+20\d{2}\b[^\n]*$\n?", "", text, flags=re.M | re.I)
-    # Strip standalone Correspondence headers and immediately following short contact/email lines.
-    text = re.sub(
-        r"^\s*[∗*†‡§]?\s*Correspondence\s*$\n(?:[ \t]*\n)*(?:[ \t]*[∗*†‡§]?[^\n]{0,120}$\n?){1,4}",
-        "", text, flags=re.M | re.I,
+
+    # Never modify anything from the final References heading onward.
+    ref_match = None
+    for ref_match in re.finditer(r"^\s*(?:\d+\.?\s+)?(?:R\s?EFERENCES|References|Bibliography)\s*$", text, re.M):
+        pass
+    body, refs_part = (text[:ref_match.start()], text[ref_match.start():]) if ref_match else (text, "")
+
+    body = re.sub(r"^\s*(?:Anonymous authors?|Paper under double-blind review)\s*$\n?", "", body, flags=re.M | re.I)
+    body = re.sub(r"^\s*arXiv:\d{4}\.\d{4,5}(?:v\d+)?\s*\[[^\]]+\][^\n]*$\n?", "", body, flags=re.M | re.I)
+    # Full venue headers/footers only (case-sensitive; never match bare first words).
+    body = re.sub(
+        r"^\s*(?:Under review|Published|Accepted|To appear|Appearing|Presented)\s+"
+        r"(?:as a |at |in )(?:the\s+)?(?:conference|workshop|journal|proceedings|"
+        r"ICLR|NeurIPS|ICML|AAAI|ACL|EMNLP|CVPR|ICCV|ECCV|COLM|AISTATS|UAI)[^\n]*$\n?",
+        "", body, flags=re.M,
     )
-    text = re.sub(r"^[^\n]*\bCorrespondence(?:\s+to)?\s*:[^\n]*$\n?", "", text, flags=re.M | re.I)
-    text = re.sub(r"^\s*[∗*†‡§]?\s*(?:Equal contribution|Work done (?:during|while))[^\n]*$\n?", "", text, flags=re.M | re.I)
+    body = re.sub(
+        r"^\s*(?:Preprint\.\s*Under review[^\n]*|Proceedings of the \d+(?:st|nd|rd|th)?\s+(?:International\s+)?Conference[^\n]*)$\n?",
+        "", body, flags=re.M,
+    )
+    body = re.sub(
+        r"^\s*(?:ICLR|NeurIPS|ICML|AAAI|ACL|EMNLP|CVPR|ICCV|ECCV|COLM|AISTATS|UAI)\s+20\d{2}\s+"
+        r"(?:Workshop|Conference|Main|Track|Poster|Oral|Spotlight|Submission)[^\n]*$\n?",
+        "", body, flags=re.M,
+    )
+    body = _strip_standalone_correspondence(body)
+    body = re.sub(r"^[^\n]*\bCorrespondence(?:\s+to)?\s*:[^\n]*$\n?", "", body, flags=re.M)
+    body = re.sub(r"^\s*[∗*†‡§]?\s*Equal contribution[^\n]*$\n?", "", body, flags=re.M)
+    body = re.sub(r"Work (?:partially |partly )?done (?:during|while)[^.\n]*\.?[ \t]*", "", body)
     # Strip standalone email / author-email footnote lines without touching metrics like pass@20.
-    text = re.sub(r"^\s*(?:[∗*†‡§\d]\s*)*[^\n]{0,60}[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}[^\n]{0,40}$\n?",
-                  lambda m: "" if len(m.group(0).strip()) <= 140 else m.group(0), text, flags=re.M)
-    # Strip front-matter affiliation footnote lines within the first 12,000 characters.
-    head, tail = text[:12000], text[12000:]
-    head = _AFFIL_LINE_RE.sub("", head)
-    text = head + tail
-    text = re.sub(r"https?://(?:www\.)?(?:github\.com|gitlab\.com|huggingface\.co)/[^\s)\]>]+", "[redacted-url]", text, flags=re.I)
-    text = re.sub(
-        r"^\s*(?:ACKNOWLEDGE?MENTS?|Acknowledge?ments?)\s*$.*?(?=^\s*(?:REFERENCES|References|REPRODUCIBILITY.*|ETHICS.*)\s*$)",
-        "", text, flags=re.M | re.S,
+    body = re.sub(
+        r"^\s*(?:[∗*†‡§\d]\s*)*[^\n]{0,60}[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}[^\n]{0,40}$\n?",
+        lambda m: "" if len(m.group(0).strip()) <= 140 else m.group(0), body, flags=re.M,
     )
-    emails = _EMAIL_RE.findall(text)
+    # Strip numbered/footnote affiliation lines within the first 12,000 characters of body.
+    head, tail = body[:12000], body[12000:]
+    head = _AFFIL_LINE_RE.sub("", head)
+    body = head + tail
+    # Redact identifying repo URLs, including URLs wrapped across a newline after '/' or '-'.
+    body = re.sub(
+        r"https?://(?:www\.)?(?:github\.com|gitlab\.com|huggingface\.co)/(?:[^\s)\]>]*[/-]\s*\n\s*[^\s)\]>]+|[^\s)\]>]+)",
+        "[redacted-url]", body, flags=re.I,
+    )
+    # Stop Acknowledgements removal at the first reference-style entry or major section heading.
+    body = re.sub(
+        r"^\s*(?:ACKNOWLEDGE?MENTS?|Acknowledge?ments?)\s*$.*?"
+        r"(?=^\s*(?:REPRODUCIBILITY.*|ETHICS.*|APPENDIX.*|Appendix.*|(?:\[\d+\]\s+)?[A-Z][A-Za-z'\-]+,\s+[A-Z]\.)|\Z)",
+        "", body, flags=re.M | re.S,
+    )
+    emails = _EMAIL_RE.findall(body)
     if emails and log:
         log(f"  warning: email still present after blinding: {', '.join(emails[:3])}")
-    return text
+    return body + refs_part
 
 
 def blind(pdf, title, log=print):
