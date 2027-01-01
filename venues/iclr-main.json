@@ -2,6 +2,14 @@
  "name": "ICLR main track",
  "bar": "A well-supported contribution that teaches the community something. Reviewers weigh soundness, novelty and significance.",
  "page_limit": "check the current call for papers",
- "norms": {},
- "norms_source": "No measured norms yet. Build them with: python3 -m paperpipe norms <folder of accepted PDFs>"
+ "norms": {
+  "pages_median": 21.0,
+  "body_pages_median": 9.0,
+  "tables_mean": 7.1,
+  "figures_mean": 8.7,
+  "papers_with_ablation_table_pct": 36,
+  "papers_with_mentions_ablation_pct": 79,
+  "papers_with_error_bar_words_pct": 57
+ },
+ "norms_source": "Measured on 14 accepted dev-split ICLR 2026 main-track review-time PDFs (RL, MLLM, and 3D tracks; test split excluded; total pages include appendices) via paperpipe measure/norms on 1 January 2027."
 }

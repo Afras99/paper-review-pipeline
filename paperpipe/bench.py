@@ -6,7 +6,7 @@ import json, re, statistics
 from pathlib import Path
 
 from .ingest import clean_pdf, pdf_text
-from .llm import LimitError, LLMError
+from .llm import LimitError, LLMError, atomic_write
 from .review import block, load_venue, prompt, review, to_markdown
 
 BLOCK = ("openreview.net", "api.openreview.net", "api2.openreview.net")
@@ -52,7 +52,7 @@ def compare(rev, human, runner, stage="8-compare"):
     mine += [{"id": f"G{i}", "title": x["item"], "text": x["note"], "severity": "gap"} for i, x in enumerate(rev["design_check"], 1) if x["status"] == "problem"]
     real = [{k: h.get(k, "") for k in ("strengths", "weaknesses", "questions", "rating")} for h in human]
     return runner.json(stage, prompt("base"), f"{block('real_reviews', real)}\n\n{block('tool_findings', mine)}\n\n{prompt('compare')}", {
-        "points": [{"point": str, "kind": KINDS, "raised_by": float, "weight": ("main", "side"), "match": ("full", "partly", "none"), "ids": []}],
+        "points": [{"point": str, "kind": KINDS, "raised_by": float, "weight": ("main", "side"), "match": ("full", "partly", "none"), "ids": [str]}],
         "tool_only": [{"id": str, "view": ("fair", "nitpick", "contradicted by reviewers")}]})
 
 
@@ -62,31 +62,59 @@ def row(p, rev, cmp):
     hit = lambda xs: sum(x["match"] != "none" for x in xs)
     used = {i for x in cmp["points"] if x["match"] != "none" for i in x["ids"]}
     ids = [f["id"] for f in rev["weaknesses"]]
-    return {"paper_id": p["paper_id"], "title": p["title"], "real_decision": p["decision"], "real_score": round(p["avg_score"], 2), "real_scores": p["scores"],
+    dropped = rev.get("dropped_findings") or []
+    quote_dropped = sum("quote is not in the paper" in str(d.get("why_dropped", "")) for d in dropped)
+    cit_bad = sum(r.get("status") in ("not_found", "mismatch") for r in (rev.get("references") or []))
+    return {"paper_id": p["paper_id"], "title": p["title"], "split": p.get("split", "dev"), "real_decision": p["decision"], "real_score": round(p["avg_score"], 2), "real_scores": p["scores"],
             "tool_score": rev["avg_score"], "tool_says": rev["recommendation"], "fatal": sum(f["severity"] == "fatal" for f in rev["weaknesses"]),
-            "major": sum(f["severity"] == "major" for f in rev["weaknesses"]), "findings": len(ids), "main_points": len(main), "main_found": hit(main),
+            "major": sum(f["severity"] == "major" for f in rev["weaknesses"]), "findings": len(ids), "dropped_findings": len(dropped),
+            "quote_dropped": quote_dropped, "citation_problems": cit_bad, "main_points": len(main), "main_found": hit(main),
             "shared_points": len(shared), "shared_found": hit(shared), "findings_shared_with_reviewers": sum(i in used for i in ids),
             "missed": [{k: x[k] for k in ("point", "kind", "raised_by")} for x in main if x["match"] == "none"],
             "nitpicks": [x["id"] for x in cmp["tool_only"] if x["view"] == "nitpick"], "contradicted": [x["id"] for x in cmp["tool_only"] if x["view"] != "nitpick" and x["view"] != "fair"]}
 
 
-def summary(rows):
+def _summary_core(rows):
     acc = lambda r: r["real_decision"].lower().startswith("accept")
     a, b = [r["tool_score"] for r in rows if acc(r)], [r["tool_score"] for r in rows if not acc(r)]
     pairs = [(x > y) + .5 * (x == y) for x in a for y in b]
-    tot = lambda k: sum(r[k] for r in rows)
+    tot = lambda k: sum(r.get(k, 0) for r in rows)
+    tp = sum(r["tool_says"] == "accept" and acc(r) for r in rows)
+    pred_acc = sum(r["tool_says"] == "accept" for r in rows)
+    band = lambda t: (f"{sum(acc(r) for r in rows if r['tool_score'] >= t)}/{sum(r['tool_score'] >= t for r in rows)}"
+                      if any(r["tool_score"] >= t for r in rows) else None)
+    kept_n = tot("findings")
+    qdrop_n = tot("quote_dropped")
+    nit_n = sum(len(r.get("nitpicks", [])) for r in rows)
     out = {"papers": len(rows), "decision_agrees": sum((r["tool_says"] == "accept") == acc(r) for r in rows),
-           "tool_accepts": sum(r["tool_says"] == "accept" for r in rows), "auc": round(statistics.mean(pairs), 2) if pairs else None,
+           "tool_accepts": pred_acc, "accept_precision": round(tp / pred_acc, 2) if pred_acc else None,
+           "accept_recall": round(tp / len(a), 2) if a else None,
+           "auc": round(statistics.mean(pairs), 2) if pairs else None,
            "score_order_vs_reviewers": spearman([r["tool_score"] for r in rows], [r["real_score"] for r in rows]),
            "mean_score_accepted": round(statistics.mean(a), 2) if a else None, "mean_score_rejected": round(statistics.mean(b), 2) if b else None,
+           "accepted_at_score_ge_6": band(6.0), "accepted_at_score_ge_7": band(7.0),
            "main_points_found": f"{tot('main_found')}/{tot('main_points')}", "points_by_2_or_more_found": f"{tot('shared_found')}/{tot('shared_points')}",
-           "tool_findings_also_raised_by_reviewers": f"{tot('findings_shared_with_reviewers')}/{tot('findings')}"}
+           "tool_findings_also_raised_by_reviewers": f"{tot('findings_shared_with_reviewers')}/{kept_n}",
+           "quote_drop_rate": round(qdrop_n / (kept_n + qdrop_n), 2) if (kept_n + qdrop_n) else 0.0,
+           "nitpick_rate": round(nit_n / kept_n, 2) if kept_n else 0.0}
     miss = {}
     for r in rows:
         for m in r["missed"]:
             miss.setdefault(m["kind"], []).append(r["paper_id"])
     out["missed_by_kind"] = {k: len(v) for k, v in sorted(miss.items(), key=lambda kv: -len(kv[1]))}
     return out
+
+
+def summary(rows):
+    splits = {r.get("split", "dev") for r in rows}
+    if "dev" in splits and "test" in splits:
+        return {
+            "pooled": False,
+            "papers": len(rows),
+            "note": "dev and test splits are reported separately and not pooled",
+            "by_split": {sp: _summary_core([r for r in rows if r.get("split", "dev") == sp]) for sp in ("dev", "test")},
+        }
+    return _summary_core(rows)
 
 
 def run(set_file, pdfs, out, make_runner, venue="iclr-main", only=None, tag="", log=print):
@@ -98,18 +126,19 @@ def run(set_file, pdfs, out, make_runner, venue="iclr-main", only=None, tag="", 
             continue
         d = out / f"{p['paper_id']}{tag}"
         d.mkdir(parents=True, exist_ok=True)
+        pdf_path = Path(pdfs) / f"{p['paper_id']}.pdf"
         paper = d / "paper.md"
         if not paper.exists():
-            paper.write_text(blind(Path(pdfs) / f"{p['paper_id']}.pdf", p["title"]))
+            paper.write_text(blind(pdf_path, p["title"]))
         log(f"\n== {p['paper_id']}{tag} {p['title'][:70]}")
         try:
             rn = make_runner(d)
             if (d / "review.json").exists():
                 rev = json.loads((d / "review.json").read_text())
             else:
-                rev = review(paper, rn, load_venue(venue), as_of=p.get("as_of"), log=log)
-                (d / "review.json").write_text(json.dumps(rev, indent=1, ensure_ascii=False))
-                (d / "review.md").write_text(to_markdown(rev))
+                rev = review(paper, rn, load_venue(venue), pdf=pdf_path if pdf_path.exists() else None, as_of=p.get("as_of"), log=log)
+                atomic_write(d / "review.json", json.dumps(rev, indent=1, ensure_ascii=False))
+                atomic_write(d / "review.md", to_markdown(rev))
             r = row(p, rev, compare(rev, p["human_reviews"], rn))
         except LimitError as e:
             log(f"\nstopped at the usage limit, {len(rows)} papers done. Run the same command later. {e}")
@@ -117,28 +146,30 @@ def run(set_file, pdfs, out, make_runner, venue="iclr-main", only=None, tag="", 
         except (LLMError, SystemExit) as e:
             log(f"  skipped: {e}")
             continue
-        (d / "row.json").write_text(json.dumps(r, indent=1, ensure_ascii=False))
+        atomic_write(d / "row.json", json.dumps(r, indent=1, ensure_ascii=False))
         rows.append(r)
         log(f"  tool {r['tool_score']} {r['tool_says']} | real {r['real_score']} {r['real_decision']} | main points {r['main_found']}/{r['main_points']}")
     done = {"summary": summary(rows) if rows else {}, "rows": rows}
-    (out / f"bench{tag}.json").write_text(json.dumps(done, indent=1, ensure_ascii=False))
+    atomic_write(out / f"bench{tag}.json", json.dumps(done, indent=1, ensure_ascii=False))
     return done
 
 
 def learn(rows, runner, folder, today):
-    """Turn misses seen on two or more papers into short rules, and keep every miss on file."""
+    """Turn misses seen on two or more dev papers into short rules, and keep every miss on file.
+    Papers marked split=='test' are excluded so test sets stay untouched."""
+    dev_rows = [r for r in rows if r.get("split", "dev") != "test"]
     folder = Path(folder)
     log_file, lessons_file = folder / "misses.jsonl", Path(__file__).parent / "prompts" / "lessons.json"
-    old = [json.loads(x) for x in log_file.read_text().splitlines()] if log_file.exists() else []
+    old = [json.loads(x) for x in log_file.read_text().splitlines() if x.strip()] if log_file.exists() else []
     known = {(x["paper_id"], x["point"]) for x in old}
-    new = [{"date": today, "paper_id": r["paper_id"], **m} for r in rows for m in r["missed"] if (r["paper_id"], m["point"]) not in known]
+    new = [{"date": today, "paper_id": r["paper_id"], **m} for r in dev_rows for m in r["missed"] if (r["paper_id"], m["point"]) not in known]
     folder.mkdir(parents=True, exist_ok=True)
-    log_file.write_text("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in old + new))
+    atomic_write(log_file, "".join(json.dumps(x, ensure_ascii=False) + "\n" for x in old + new))
     current = json.loads(lessons_file.read_text())["lessons"] if lessons_file.exists() else []
     got = runner.json(f"9-learn-{today}", prompt("base"), f"{block('misses', old + new)}\n\n{block('current_lessons', current)}\n\n{prompt('learn')}", {
-        "lessons": [{"role": ("experimentalist", "auditor", "reader", "prior", "score"), "text": str, "papers": []}]})["lessons"]
+        "lessons": [{"role": ("experimentalist", "auditor", "reader", "prior", "score"), "text": str, "papers": [str]}]})["lessons"]
     seen = {x["paper_id"] for x in old + new}
     kept = [{**x, "papers": sorted(set(x["papers"]) & seen)} for x in got]
     kept = [x for x in kept if len(x["papers"]) >= 2][:10]
-    lessons_file.write_text(json.dumps({"updated": today, "lessons": kept}, indent=1, ensure_ascii=False) + "\n")
+    atomic_write(lessons_file, json.dumps({"updated": today, "lessons": kept}, indent=1, ensure_ascii=False) + "\n")
     return kept

@@ -1,0 +1,7 @@
+{
+ "name": "ICML main track",
+ "bar": "A rigorous, novel, and impactful machine learning contribution supported by strong theoretical analysis or well-controlled experiments and ablations.",
+ "page_limit": "check the current call for papers",
+ "norms": {},
+ "norms_source": "No measured norms yet. Run `python3 -m paperpipe norms folder/` on accepted PDFs to measure."
+}

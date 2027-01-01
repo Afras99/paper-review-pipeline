@@ -6,7 +6,7 @@ Scale 1 to 10, against this venue's own bar:
 - rigor: do the experiments establish the claims?
 - novelty: what does the field learn that it did not have?
 - clarity_impact: can a reader follow it, and will they use it?
-- recommendation: accept if the paper clears this venue's bar, given that real papers always have some weaknesses.
+- recommendation: accept if the paper clears this venue's bar, given that accepted papers at real venues always have some non-fatal weaknesses. Do not reject solely because minor or moderate follow-up experiments could make it stronger.
 An open fatal finding caps rigor at 4.
 
 Return:
